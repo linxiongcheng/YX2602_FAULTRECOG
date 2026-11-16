@@ -65,4 +65,53 @@ class HeartbeatReaderJobTest {
         HeartbeatReaderJob.main(new String[]{"--config", file.toString(), "--check-config"});
         assertArrayEquals(before, Files.readAllBytes(file));
     }
+
+    @ParameterizedTest @ValueSource(strings = {"--run", "--preview", "--check-config", "--check-ignite"})
+    void acceptsTopicOverrideInReadingAndCheckModes(String mode) {
+        HeartbeatReaderJob.LaunchOptions options = HeartbeatReaderJob.launchOptions(
+                new String[]{"--config", "local.properties", mode, "--topics", " heartbeat1, heartbeat2 "});
+        assertEquals("heartbeat1,heartbeat2", options.topics);
+        assertNull(options.jobName);
+    }
+
+    @Test void acceptsBothOptionsInEitherOrderAndRejectsRepeatedTopics() {
+        for (String[] options : new String[][]{
+                {"--topics", "heartbeat3", "--job-name", "reader-three"},
+                {"--job-name", "reader-three", "--topics", "heartbeat3"}}) {
+            String[] args = {"--config", "local.properties", "--run", options[0], options[1], options[2], options[3]};
+            HeartbeatReaderJob.LaunchOptions parsed = HeartbeatReaderJob.launchOptions(args);
+            assertEquals("heartbeat3", parsed.topics);
+            assertEquals("reader-three", parsed.jobName);
+        }
+        assertThrows(IllegalArgumentException.class, () -> HeartbeatReaderJob.launchOptions(new String[]{
+                "--config", "missing", "--run", "--topics", "heartbeat1", "--topics", "heartbeat2"}));
+        for (String mode : new String[]{"--watch-history-config", "--publish-history-config"}) {
+            assertThrows(IllegalArgumentException.class, () -> HeartbeatReaderJob.launchOptions(
+                    new String[]{"--config", "missing", mode, "--topics", "heartbeat3"}));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"", " ", "heartbeat1,", "heartbeat1,heartbeat1", "bad topic", "--job-name"})
+    void rejectsInvalidTopicOverridesBeforeReadingConfig(String topics) {
+        assertThrows(IllegalArgumentException.class, () -> HeartbeatReaderJob.main(
+                new String[]{"--config", "missing", "--run", "--topics", topics}));
+    }
+
+    @Test void overrideWinsBeforeExpansionOrValidationWithoutChangingTheConfigFile() throws Exception {
+        Path file = directory.resolve("override.properties");
+        Properties properties = ReaderConfigTest.properties();
+        properties.setProperty("kafka.input.topic", "${YX2602_UNSET_TOPIC_FOR_OVERRIDE_TEST}");
+        try (java.io.Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) { properties.store(writer, null); }
+        byte[] before = Files.readAllBytes(file);
+        ReaderConfig config = ReaderConfig.load(file, "heartbeat1,heartbeat2");
+        assertEquals(java.util.Arrays.asList("heartbeat1", "heartbeat2"), config.inputTopics);
+        assertEquals(properties.getProperty("kafka.group.id"), config.groupId);
+        assertEquals(properties.getProperty("checkpoint.storage"), config.checkpointStorage);
+        HeartbeatReaderJob.main(new String[]{"--config", file.toString(), "--check-config", "--topics", "heartbeat3"});
+        assertThrows(IllegalArgumentException.class, () -> ReaderConfig.load(file, properties.getProperty("kafka.error.topic")));
+        assertArrayEquals(before, Files.readAllBytes(file));
+        properties.remove("kafka.input.topic");
+        try (java.io.Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) { properties.store(writer, null); }
+        assertEquals(java.util.Collections.singletonList("heartbeat3"), ReaderConfig.load(file, "heartbeat3").inputTopics);
+    }
 }

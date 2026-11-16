@@ -2,6 +2,8 @@
 
 2026-11-13新增多Topic消费。三个Topic使用同一Kafka集群、同一消息结构，由一个Flink作业统一订阅，继续复用现有校验、分梯、新旧判断及Ignite事务Sink。
 
+2026-11-16起，也可在启动时通过 `--topics heartbeat3` 或 `--topics heartbeat1,heartbeat2` 覆盖本次输入列表；不传则沿用配置。参数及消费进度边界见 [启动时指定Topic](start-topics.md)。
+
 ## 配置
 
 ```properties

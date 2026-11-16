@@ -9,7 +9,7 @@ public final class HeartbeatReaderJob {
     private HeartbeatReaderJob() { }
 
     public static void main(String[] args) throws Exception {
-        String requestedName = requestedJobName(args);
+        LaunchOptions options = launchOptions(args);
         if (args[2].equals("--watch-history-config") || args[2].equals("--publish-history-config")) {
             try (IgniteConfig.HistoryPublisher publisher = new IgniteConfig.HistoryPublisher(Paths.get(args[1]))) {
                 if (args[2].equals("--watch-history-config")) publisher.watch();
@@ -17,7 +17,8 @@ public final class HeartbeatReaderJob {
             }
             return;
         }
-        ReaderConfig config = ReaderConfig.load(Paths.get(args[1]));
+        ReaderConfig config = ReaderConfig.load(Paths.get(args[1]), options.topics);
+        System.out.println("本次输入Topic: " + String.join(",", config.inputTopics));
         if (args[2].equals("--check-config")) {
             System.out.println("配置结构校验通过；未连接Kafka/Ignite或验证检查点存储权限。正式运行还要求ignite.addresses。");
             return;
@@ -32,29 +33,49 @@ public final class HeartbeatReaderJob {
         }
         System.out.println(production ? "RUN模式：读取、解析并事务写入Ignite 2.18.0。"
                 : "PREVIEW模式：读取并解析心跳，打印单梯JSON且会推进消费位点；不写入Ignite。");
-        Pipeline.execute(config, production, requestedName == null ? config.jobName : requestedName);
+        Pipeline.execute(config, production, options.jobName == null ? config.jobName : options.jobName);
     }
 
     static String requestedJobName(String[] args) {
-        if ((args.length != 3 && args.length != 5) || !args[0].equals("--config")
+        return launchOptions(args).jobName;
+    }
+
+    static LaunchOptions launchOptions(String[] args) {
+        if (args.length < 3 || (args.length - 3) % 2 != 0 || !args[0].equals("--config")
                 || !(args[2].equals("--check-config") || args[2].equals("--preview")
                 || args[2].equals("--check-ignite") || args[2].equals("--run")
                 || args[2].equals("--watch-history-config") || args[2].equals("--publish-history-config"))) {
             throw new IllegalArgumentException(
-                    "用法: --config /path/reader.properties --check-config|--check-ignite|--preview|--run|--watch-history-config|--publish-history-config [--job-name NAME，仅run/preview]");
+                    "用法: --config /path/reader.properties --check-config|--check-ignite|--preview|--run|--watch-history-config|--publish-history-config [--job-name NAME，仅run/preview] [--topics TOPIC1,TOPIC2，仅读取/检查模式]");
         }
-        if (args.length == 5) {
-            if (!args[3].equals("--job-name") || !(args[2].equals("--run") || args[2].equals("--preview"))) {
-                throw new IllegalArgumentException("--job-name仅支持--run或--preview，格式为--job-name NAME");
+        LaunchOptions options = new LaunchOptions();
+        for (int i = 3; i < args.length; i += 2) {
+            if (args[i].equals("--job-name")) {
+                if (options.jobName != null || !(args[2].equals("--run") || args[2].equals("--preview"))) {
+                    throw new IllegalArgumentException("--job-name仅支持--run或--preview且不能重复，格式为--job-name NAME");
+                }
+                String name = args[i + 1];
+                if (name == null || name.isBlank() || name.startsWith("-") || !name.equals(name.strip())
+                        || name.contains("\n") || name.contains("\r")) {
+                    throw new IllegalArgumentException("作业名不能为空、以-开头、含换行或首尾空白");
+                }
+                options.jobName = name;
+            } else if (args[i].equals("--topics")) {
+                if (options.topics != null || args[2].equals("--watch-history-config") || args[2].equals("--publish-history-config")) {
+                    throw new IllegalArgumentException("--topics仅支持读取/检查模式且不能重复");
+                }
+                String topics = args[i + 1];
+                if (topics == null || topics.startsWith("-")) throw new IllegalArgumentException("缺少合法的--topics参数值");
+                options.topics = String.join(",", ReaderConfig.parseInputTopics(topics));
+            } else {
+                throw new IllegalArgumentException("未知启动参数: " + args[i]);
             }
-            String name = args[4];
-            if (name == null || name.isBlank() || name.startsWith("-") || !name.equals(name.strip())
-                    || name.contains("\n") || name.contains("\r")) {
-                throw new IllegalArgumentException("作业名不能为空、以-开头、含换行或首尾空白");
-            }
-            return name;
         }
-        return null;
+        return options;
+    }
+
+    static final class LaunchOptions {
+        String jobName, topics;
     }
 
     // 配置同步入口不初始化流处理类；只有正式运行或预览时才加载Flink作业。

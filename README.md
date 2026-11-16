@@ -4,6 +4,8 @@ Java 11 / Flink 1.20.5 / Ignite 2.18.0 实现。读取Kafka心跳，完成格式
 
 输入支持 `kafka.input.topic=heartbeat1,heartbeat2,heartbeat3`，原单Topic配置仍兼容。三个Topic共用解析链路及HB_STATE，同EID跨Topic统一判断新旧；异常沿用kafka.error.topic并保留来源。首次扩大订阅范围按 [三Topic统一消费](docs/multi-topic-heartbeat.md) 上线。
 
+本次输入列表也可通过 `bash bin/start-heartbeat.sh --topics heartbeat3 --job-name yx2602-heartbeat3` 指定，优先于配置文件且不写回配置；详见 [启动时指定Topic](docs/start-topics.md)。
+
 当前采用 **Ignite纯内存心跳窗口**：使用服务端默认数据区域且 `persistenceEnabled=false`，允许RANDOM_2_LRU淘汰最新及历史记录；丢失窗口由后续有效心跳逐步重新建立，不做历史窗口恢复。正式作业自动创建不存在的空表，既有旧表不会自动迁移或删除。首次切换及后续内存服务重启按 [内存模式部署说明](docs/ignite-memory.md) 执行。
 
 旧表改为查询无需引号的结构，按 [清空重建与重新部署](docs/redeploy-unquoted-columns.md) 执行。

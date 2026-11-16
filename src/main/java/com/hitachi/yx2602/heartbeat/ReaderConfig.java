@@ -53,13 +53,7 @@ public final class ReaderConfig implements Serializable {
         }
         bootstrapServers = required(p, "kafka.bootstrap.servers");
         inputTopic = required(p, "kafka.input.topic");
-        List<String> inputs = new ArrayList<>();
-        for (String name : inputTopic.split(",", -1)) {
-            String input = topic(name.trim());
-            if (inputs.contains(input)) throw new IllegalArgumentException("输入Topic重复: " + input);
-            inputs.add(input);
-        }
-        inputTopics = Collections.unmodifiableList(inputs);
+        inputTopics = parseInputTopics(inputTopic);
         errorTopic = topic(required(p, "kafka.error.topic"));
         if (inputTopics.contains(errorTopic)) {
             throw new IllegalArgumentException("输入Topic和异常Topic不能相同");
@@ -94,11 +88,28 @@ public final class ReaderConfig implements Serializable {
     }
 
     public static ReaderConfig load(Path path) throws IOException {
+        return load(path, null);
+    }
+
+    public static ReaderConfig load(Path path, String inputTopicsOverride) throws IOException {
         Properties properties = new Properties();
         try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             properties.load(reader);
         }
+        // Apply before expansion/validation so an overridden file value is never accidentally used.
+        if (inputTopicsOverride != null) properties.setProperty("kafka.input.topic", inputTopicsOverride);
         return from(properties, System::getenv);
+    }
+
+    static List<String> parseInputTopics(String value) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("输入Topic列表不能为空");
+        List<String> inputs = new ArrayList<>();
+        for (String name : value.split(",", -1)) {
+            String input = topic(name.trim());
+            if (inputs.contains(input)) throw new IllegalArgumentException("输入Topic重复: " + input);
+            inputs.add(input);
+        }
+        return Collections.unmodifiableList(inputs);
     }
 
     static ReaderConfig from(Properties properties, Function<String, String> environment) {

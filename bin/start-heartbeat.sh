@@ -4,12 +4,21 @@ set -eo pipefail
 # Fixed paths for the cluster submission node. Run with Bash from any directory.
 restore_args=()
 job_name_args=()
+topic_args=()
 application_name=yx2602-heartbeat-storage
 usage() {
-  printf '%s\n' 'Usage: bash /home/xiong/projects/YX2602_FAULTRECOG/bin/start-heartbeat.sh [--job-name NAME] [--from-savepoint PATH]' >&2
+  printf '%s\n' 'Usage: bash /home/xiong/projects/YX2602_FAULTRECOG/bin/start-heartbeat.sh [--topics TOPIC1,TOPIC2] [--job-name NAME] [--from-savepoint PATH]' >&2
 }
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
+    --topics)
+      if [[ "$#" -lt 2 || "${#topic_args[@]}" != 0 || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
+        usage
+        exit 2
+      fi
+      topic_args=(--topics "$2")
+      shift 2
+      ;;
     --job-name)
       if [[ "$#" -lt 2 || "${#job_name_args[@]}" != 0 || -z "${2//[[:space:]]/}" || "$2" == -* \
             || "$2" =~ ^[[:space:]] || "$2" =~ [[:space:]]$ || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
@@ -54,6 +63,13 @@ for required_command in /opt/java11/bin/java /opt/flink-1.20.5/bin/flink; do
 done
 
 /opt/java11/bin/java -version
+if [[ "${#topic_args[@]}" != 0 ]]; then
+  # Validate the effective topic list and error-topic separation before submitting a YARN application.
+  /opt/java11/bin/java -Dfile.encoding=UTF-8 \
+    -cp /home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar \
+    com.hitachi.yx2602.heartbeat.HeartbeatReaderJob \
+    --config /home/xiong/projects/YX2602_FAULTRECOG/config/local.properties --check-config "${topic_args[@]}"
+fi
 log_dir=/home/xiong/projects/YX2602_FAULTRECOG/logs
 mkdir -p "$log_dir"
 submission_log="$log_dir/submit-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)-$$.log"
@@ -78,7 +94,7 @@ set +e
   -c com.hitachi.yx2602.heartbeat.HeartbeatReaderJob \
   "${restore_args[@]}" \
   /home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar \
-  --config local.properties --run "${job_name_args[@]}" 2>&1 | tee "$submission_log"
+  --config local.properties --run "${job_name_args[@]}" "${topic_args[@]}" 2>&1 | tee "$submission_log"
 submission_status=("${PIPESTATUS[@]}")
 set -e
 if [[ "${submission_status[0]}" != 0 ]]; then
