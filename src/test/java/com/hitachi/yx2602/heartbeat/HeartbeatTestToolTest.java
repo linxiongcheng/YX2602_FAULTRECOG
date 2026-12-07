@@ -1,17 +1,16 @@
 package com.hitachi.yx2602.heartbeat;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.List;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,39 +30,45 @@ class HeartbeatTestToolTest {
                 + ",\"Floor1\":" + floor + ",\"Code\":\"000123\",\"UpdatedDate\":\"2026/1/1 0:00:00\"}";
     }
 
-    @Test void collectsUniqueTimesSortsEachElevatorAndPreservesFieldsAndSource() throws Exception {
+    @Test void preservesOriginalBytesAndSourceAndStoresSharedMessagesOnlyOnce() throws Exception {
         Path file = directory.resolve("data.txt");
         ReaderConfig config = config();
         long original = System.currentTimeMillis() - 1200000;
+        byte[][] expected = new byte[10][];
+        byte[] key = {0, -1, 42};
         try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(file, config, 2)) {
             for (int i = 9; i >= 0; i--) {
-                String json = payload(original + i * 1000, 11, i).replace("}",
-                        ",\"EId2\":22,\"Floor2\":8,\"extra\":\"保持原样\"}");
-                RawHeartbeat record = new RawHeartbeat(json.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 2, i, original);
+                String json = " \r\n  " + payload(original + i * 1000, 11, i).replace("}",
+                        ", \"EId2\" : 22, \"Floor2\":8,\"extra\":\"保持原样\",\"unknown\":1.20e+02}") + "\t ";
+                expected[i] = json.getBytes(StandardCharsets.UTF_8);
+                RawHeartbeat record = new RawHeartbeat(expected[i], key, "heartbeat3", 2, i, original);
                 sampler.add(record);
                 sampler.add(record);
             }
             assertTrue(sampler.complete());
             assertEquals(2, sampler.chosen.size());
-            sampler.finish();
+            assertEquals(10, sampler.finish());
         }
-        assertNotNull(HeartbeatTestTool.validateFile(file, config, 2));
-        List<String> lines = Files.readAllLines(file);
-        assertEquals(20, lines.size());
-        ObjectMapper json = new ObjectMapper();
-        HeartbeatSplitter splitter = new HeartbeatSplitter();
-        for (int i = 0; i < lines.size(); i++) {
-            JsonNode root = json.readTree(lines.get(i));
-            assertEquals("保持原样", root.get("extra").asText());
-            assertEquals("000123", root.get("Code").asText());
-            RawHeartbeat raw = HeartbeatTestTool.record(lines.get(i), i + 1);
-            assertEquals("heartbeat3", raw.topic); assertEquals(2, raw.partition);
-            HeartbeatValidator.Result validated = new HeartbeatValidator(60000).validate(raw, System.currentTimeMillis());
-            HeartbeatSplitter.Result split = splitter.split(validated.valid, System.currentTimeMillis());
-            assertEquals(1, split.valid.size());
-            assertTrue(split.errors.isEmpty());
-            assertEquals(original + (i % 10) * 1000, split.valid.get(0).createdTimeMs);
+        HeartbeatTestTool.ValidatedSample sample = HeartbeatTestTool.validateFile(file, config, 2);
+        assertEquals(10, sample.portsBySource.size());
+        ByteArrayOutputStream expectedFile = new ByteArrayOutputStream();
+        for (byte[] message : expected) {
+            expectedFile.write(message);
+            expectedFile.write('\n');
         }
+        assertArrayEquals(expectedFile.toByteArray(), Files.readAllBytes(file));
+        int[] count = {0};
+        assertEquals(sample.checksum, HeartbeatSampleFile.scan(file, (raw, ports) -> {
+            int i = count[0]++;
+            assertArrayEquals(expected[i], raw.value);
+            assertArrayEquals(key, raw.key);
+            assertEquals("heartbeat3", raw.topic);
+            assertEquals(2, raw.partition);
+            assertEquals(i, raw.offset);
+            assertEquals(original, raw.kafkaTimestampMs);
+            assertEquals(3, ports);
+        }));
+        assertEquals(10, count[0]);
         try (java.util.stream.Stream<Path> files = Files.list(directory)) {
             assertFalse(files.anyMatch(path -> path.toString().endsWith(".part")));
         }
@@ -79,7 +84,15 @@ class HeartbeatTestToolTest {
             sampler.finish();
         }
         assertNotNull(HeartbeatTestTool.validateFile(file, config(), 1));
-        assertTrue(Files.readString(file).contains("\"EId1\":0"));
+        assertTrue(Files.readString(file).contains("\"EId1\":1"));
+        assertTrue(Files.readString(file).contains("\"Speed1\":\"bad\""));
+        HeartbeatSampleFile.scan(file, (raw, ports) -> {
+            assertEquals(2, ports);
+            HeartbeatValidator.Result validated = new HeartbeatValidator(60000).validate(raw, System.currentTimeMillis());
+            HeartbeatSplitter.Result split = new HeartbeatSplitter().split(validated.valid, System.currentTimeMillis());
+            assertEquals(2L, split.valid.get(0).elevatorId);
+            assertTrue(split.errors.get(0).contains("Speed1"));
+        });
     }
 
     @Test void incompleteSamplingNeverPublishesAndExistingFilesAreNotOverwritten() throws Exception {
@@ -87,6 +100,7 @@ class HeartbeatTestToolTest {
         try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(file, config(), 1)) {
             assertThrows(java.io.IOException.class, sampler::finish);
             assertFalse(Files.exists(file));
+            assertFalse(Files.exists(HeartbeatSampleFile.indexPath(file)));
         }
         Files.writeString(file, "keep me");
         assertThrows(java.io.IOException.class, () -> new HeartbeatTestTool.Sampler(file, config(), 1));
@@ -95,14 +109,29 @@ class HeartbeatTestToolTest {
 
     @Test void refusesDuplicateNonIncreasingCountsAndMalformedFileBeforeImport() throws Exception {
         Path file = directory.resolve("bad.txt"); long time = System.currentTimeMillis() - 100000;
-        Files.writeString(file, payload(time, 1, 1) + "\n" + payload(time, 1, 2) + "\n");
+        writeSample(file, payload(time, 1, 1), payload(time, 1, 2));
         assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
-        Files.writeString(file, payload(time, 1, 1) + "\n");
+        writeSample(file, payload(time, 1, 1));
         assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
-        Files.writeString(file, "not json\n");
-        assertThrows(java.io.IOException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
-        Files.writeString(file, "\n");
-        assertThrows(java.io.IOException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
+        writeSample(file, "not json");
+        assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
+        Files.writeString(file, "x");
+        assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
+        Files.delete(HeartbeatSampleFile.indexPath(file));
+        assertThrows(IOException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
+    }
+
+    static void writeSample(Path file, String... messages) throws IOException {
+        try (java.io.OutputStream data = Files.newOutputStream(file);
+             java.io.BufferedWriter index = Files.newBufferedWriter(HeartbeatSampleFile.indexPath(file))) {
+            HeartbeatSampleFile.writeHeader(index);
+            for (int i = 0; i < messages.length; i++) {
+                byte[] value = messages[i].getBytes(StandardCharsets.UTF_8);
+                data.write(value);
+                data.write('\n');
+                HeartbeatSampleFile.writeEntry(index, new RawHeartbeat(value, null, "heartbeat3", 0, i, 0), 1);
+            }
+        }
     }
 
     @Test void testDdlContainsOnlyDedicatedTablesTypesAndIndexes() throws Exception {

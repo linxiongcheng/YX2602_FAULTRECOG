@@ -84,10 +84,16 @@ class HeartbeatManualTestIntegrationTest {
     @Test void boundedFlinkImports1000ElevatorsAndTimeUpdateChangesOnlyTwoColumns() throws Exception {
         Path data = directory.resolve("data.txt");
         long original = System.currentTimeMillis() - 3600000;
-        try (java.io.BufferedWriter writer = Files.newBufferedWriter(data, StandardCharsets.UTF_8)) {
-            for (int id = 1; id <= 1000; id++) for (int item = 0; item < 10; item++) {
-                writer.write(HeartbeatTestToolTest.payload(original + item * 1000, id, item)); writer.newLine();
+        try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(data, config, 1000)) {
+            long offset = 0;
+            for (int id = 1; id <= 1000; id += 2) for (int item = 9; item >= 0; item--) {
+                String ports = ",\"EId2\":" + (id + 1) + ",\"Floor2\":17";
+                if (id == 1 && item == 1) ports += ",\"EId3\":2001,\"Floor3\":18";
+                if (id == 1 && item == 0) ports += ",\"EId3\":2002,\"Speed3\":\"bad\"";
+                String payload = HeartbeatTestToolTest.payload(original + item * 1000, id, item).replace("}", ports + "}");
+                sampler.add(new RawHeartbeat(payload.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 0, offset++, original));
             }
+            assertEquals(5000, sampler.finish());
         }
         try (HeartbeatTestIgniteStore.Lease lease = HeartbeatTestIgniteStore.acquire(config.ignite, "old-test");
              HeartbeatTestIgniteStore store = new HeartbeatTestIgniteStore(config.ignite, lease.token)) {
@@ -97,6 +103,8 @@ class HeartbeatManualTestIntegrationTest {
         HeartbeatFileTestJob.main(new String[]{"--config", configFile.toString(), "--data", data.toString()});
         assertEquals(0L, query("SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE EID=8888").get(0).get(0));
         assertEquals(11000L, query("SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST").get(0).get(0));
+        assertEquals(0L, query("SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE EID IN (2001,2002)").get(0).get(0));
+        assertEquals(11L, query("SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE EID=2 AND FLOOR=17").get(0).get(0));
         assertEquals(new Timestamp(original), query("SELECT MIN(CREATEDDATE) FROM PUBLIC.HB_STATE_TEST").get(0).get(0));
         List<String> otherFields = new ArrayList<>(IgniteHeartbeatStore.Schema.VALUE_FIELDS.keySet());
         otherFields.removeAll(Arrays.asList("CREATEDDATE", "CREATED_TIME_MS"));
@@ -125,7 +133,7 @@ class HeartbeatManualTestIntegrationTest {
             store.write(Collections.singletonList(IgniteHeartbeatStore.Row.copyOf(update(77, 1000000, 5))));
         }
         Path incomplete = directory.resolve("incomplete.txt");
-        Files.writeString(incomplete, HeartbeatTestToolTest.payload(System.currentTimeMillis() - 100000, 1, 1) + "\n");
+        HeartbeatTestToolTest.writeSample(incomplete, HeartbeatTestToolTest.payload(System.currentTimeMillis() - 100000, 1, 1));
         assertThrows(IllegalArgumentException.class, () -> HeartbeatFileTestJob.main(
                 new String[]{"--config", configFile.toString(), "--data", incomplete.toString()}));
         assertEquals(2L, query("SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE EID=77").get(0).get(0));

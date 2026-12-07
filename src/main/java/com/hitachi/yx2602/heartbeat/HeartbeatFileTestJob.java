@@ -9,21 +9,26 @@ import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
 import org.apache.flink.streaming.api.functions.source.RichParallelSourceFunction;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /** Bounded manual test: file source, unchanged shared parsers, fixed isolated Ignite test sink. */
 public final class HeartbeatFileTestJob {
+    private static final Logger LOG = LoggerFactory.getLogger(HeartbeatFileTestJob.class);
+
     private HeartbeatFileTestJob() { }
 
     public static void main(String[] args) throws Exception {
         Options options = Options.parse(args);
         ReaderConfig config = ReaderConfig.load(options.config);
         // Validate before acquiring the test-table lock or clearing any existing test data.
-        String checksum = HeartbeatTestTool.validateFile(options.data, config, HeartbeatTestTool.ELEVATORS);
+        HeartbeatTestTool.ValidatedSample sample = HeartbeatTestTool.validateFile(options.data, config, HeartbeatTestTool.ELEVATORS);
         try (HeartbeatTestIgniteStore.Lease lease = HeartbeatTestIgniteStore.acquire(config.ignite, "file-import");
              HeartbeatTestIgniteStore store = new HeartbeatTestIgniteStore(config.ignite, lease.token)) {
             store.prepareAndClear();
@@ -32,15 +37,16 @@ public final class HeartbeatFileTestJob {
             HeartbeatReader.configureEnvironment(env, config);
             // File imports are deliberately not restored/restarted against partially written test windows.
             env.setRestartStrategy(RestartStrategies.noRestart());
-            attach(env, options.data.toString(), checksum, config, lease.token);
+            attach(env, options.data.toString(), sample, config, lease.token);
             env.execute(options.jobName);
             store.verifyCount(HeartbeatTestTool.ELEVATORS);
             System.out.println("测试导入完成: 1000台梯、10000条历史、1000条最新快照，共11000行。生产表未参与本测试。");
         }
     }
 
-    static void attach(StreamExecutionEnvironment env, String file, String checksum, ReaderConfig config, String owner) {
-        SingleOutputStreamOperator<HeartbeatMessage> validated = env.addSource(new FileSource(file, checksum))
+    static void attach(StreamExecutionEnvironment env, String file, HeartbeatTestTool.ValidatedSample sample,
+                       ReaderConfig config, String owner) {
+        SingleOutputStreamOperator<HeartbeatMessage> validated = env.addSource(new FileSource(file, sample.checksum))
                 .name("test-file-source").uid("heartbeat-test-file-source-v1").setParallelism(1)
                 .process(new HeartbeatReader.ValidationFunction(config.futureSkewMs, config.monitorLogIntervalMs))
                 .name("test-validation").uid("heartbeat-test-validation-v1").setParallelism(1);
@@ -49,9 +55,17 @@ public final class HeartbeatFileTestJob {
                 .name("test-split-no-expiry").uid("heartbeat-test-split-v1").setParallelism(1);
         validated.getSideOutput(HeartbeatReader.ValidationFunction.ERRORS).addSink(new FailOnError())
                 .name("test-validation-errors").uid("heartbeat-test-validation-errors-v1").setParallelism(1);
-        split.getSideOutput(HeartbeatParser.SplitFunction.ERRORS).addSink(new FailOnError())
+        split.getSideOutput(HeartbeatParser.SplitFunction.ERRORS).addSink(new LogParseError())
                 .name("test-parser-errors").uid("heartbeat-test-parser-errors-v1").setParallelism(1);
-        split.keyBy(update -> update.elevatorId)
+        Map<String, Integer> portsBySource = sample.portsBySource;
+        split.filter(update -> {
+                    String source = HeartbeatSampleFile.sourceId(update.sourceTopic, update.sourcePartition, update.sourceOffset);
+                    Integer ports = portsBySource.get(source);
+                    if (ports == null) throw new IllegalStateException("采样索引没有找到来源=" + source);
+                    return (ports & HeartbeatSampleFile.portBit(update.port)) != 0;
+                })
+                .name("test-selected-ports").uid("heartbeat-test-selected-ports-v1").setParallelism(1)
+                .keyBy(update -> update.elevatorId)
                 .process(new HeartbeatParser.OrderingFunction(Long.MAX_VALUE, config.monitorLogIntervalMs))
                 .name("test-ordering-no-expiry").uid("heartbeat-test-ordering-v1")
                 .setParallelism(config.parallelism).setMaxParallelism(config.parserMaxParallelism)
@@ -65,11 +79,11 @@ public final class HeartbeatFileTestJob {
         FileSource(String file, String checksum) { this.file = file; this.checksum = checksum; }
 
         @Override public void run(SourceContext<RawHeartbeat> context) throws Exception {
-            String actual = HeartbeatTestTool.scan(Paths.get(file), record -> {
+            String actual = HeartbeatSampleFile.scan(Paths.get(file), (record, ports) -> {
                 if (!running) return;
                 synchronized (context.getCheckpointLock()) { context.collect(record); }
             });
-            if (running && !checksum.equals(actual)) throw new IllegalStateException("测试文件与导入前校验不一致，停止测试");
+            if (running && !checksum.equals(actual)) throw new IllegalStateException("测试数据或索引已变化，停止测试");
         }
 
         @Override public void cancel() { running = false; }
@@ -77,7 +91,13 @@ public final class HeartbeatFileTestJob {
 
     private static final class FailOnError extends RichSinkFunction<String> {
         @Override public void invoke(String value, Context context) {
-            throw new IllegalArgumentException("测试文件存在校验/解析错误；测试停止，不向生产异常Topic写消息");
+            throw new IllegalArgumentException("测试文件存在消息校验错误: " + value);
+        }
+    }
+
+    private static final class LogParseError extends RichSinkFunction<String> {
+        @Override public void invoke(String value, Context context) {
+            LOG.warn("测试样本端口解析错误: {}", value);
         }
     }
 

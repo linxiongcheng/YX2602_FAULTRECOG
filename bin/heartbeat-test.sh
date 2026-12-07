@@ -37,13 +37,14 @@ case "$command" in
       exit 2
     fi
     data_file="${1:-$project_dir/data.txt}"
+    index_file="$data_file.index"
     config_file="$project_dir/config/local.properties"
     data_name="${data_file##*/}"
     if [[ "$data_file" != /* || ! "$data_name" =~ ^[A-Za-z0-9._-]+$ || "$data_name" == local.properties ]]; then
       printf '%s\n' 'Data must be an absolute path with a simple filename distinct from local.properties.' >&2
       exit 2
     fi
-    for required_file in "$data_file" "$config_file" "$jar_file"; do
+    for required_file in "$data_file" "$index_file" "$config_file" "$jar_file"; do
       if [[ ! -r "$required_file" ]]; then
         printf 'Missing or unreadable: %s\n' "$required_file" >&2
         exit 1
@@ -65,7 +66,7 @@ case "$command" in
       -Dtaskmanager.memory.process.size=2048m \
       -Dtaskmanager.numberOfTaskSlots=2 \
       -Dclassloader.parent-first-patterns.additional=org.apache.kafka. \
-      "-Dyarn.ship-files=$config_file;$data_file" \
+      "-Dyarn.ship-files=$config_file;$data_file;$index_file" \
       -c com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob \
       "$jar_file" --config local.properties --data "$data_name"
     ;;

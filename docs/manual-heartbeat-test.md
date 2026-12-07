@@ -9,8 +9,8 @@
 | 采样来源 | 当前配置的输入Topic，可通过采样工具的--topics覆盖 |
 | 读取起点 | 按Kafka记录时间戳查最近30分钟；不足时继续等待新消息 |
 | 电梯数量 | 1000台，以最先凑齐10个不同CreatedDate的有效电梯为准 |
-| 每梯数据 | 10条有效单梯心跳，按CreatedDate严格递增写文件 |
-| 文件 | UTF-8、每行一个JSON，共10000行，默认项目根目录data.txt |
+| 每梯数据 | 10条不同CreatedDate的有效单梯心跳，按CreatedDate递增导入 |
+| 文件 | 默认项目根目录的data.txt保存原始Kafka消息，data.txt.index保存来源和选中端口 |
 | 一次性导入 | 固定写入PUBLIC.HB_STATE_TEST，导入前自动清空该测试表 |
 | 测试表结构 | 复用现有字段：每梯10条历史及1条最新快照，总计11000行 |
 | 时间语义 | 保留文件原始CreatedDate，仅测试链路关闭10分钟过期过滤 |
@@ -22,7 +22,7 @@
 
 ## 1. 内网编译准备
 
-测试入口包含 HeartbeatTestTool.java、HeartbeatTestIgniteStore.java、HeartbeatFileTestJob.java 和 bin/heartbeat-test.sh。在内网用 Java 11 构建：
+在内网同步最新测试源码和 bin/heartbeat-test.sh，用 Java 11 构建：
 
 ```bash
 source /opt/flink-1.20.5/conf/cdh-env.sh
@@ -62,17 +62,17 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh sample \
 
 程序每约10秒显示已凑齐梯数、候选数及读取消息数。读取历史不足时会继续运行等待实时数据，不以少量样本冒充1000台。有效性使用原HeartbeatValidator及HeartbeatSplitter，空端口、不合法端口和重复业务时间不计入每梯10条。
 
-为让每行仅解析出一台有效电梯，文件保留原公共字段和目标端口值，将非目标端口EId设为0（其他原字段保留）。增加_heartbeat_test_source对象保存原Topic、分区、offset及Kafka时间戳。文件不是未拆分的原始消息列表；它可直接交给本测试入口读取，并继续走原解析规则。
+data.txt逐字节保存选中的Kafka消息值，所有端口值、字段顺序、空格和原有换行均保留。消息之间用额外的LF分隔，共用同一条Kafka消息的多个选中端口只保存一次原文。配套的data.txt.index记录每条消息的原始字节数、Topic、分区、offset、Kafka时间戳、选中端口和原始Kafka key。端口列使用位标记，1、2、4分别对应端口1、2、3，可以相加。文件顺序按原始CreatedDate排序，便于导入时按时间递增处理。同一条原文可包含未选中或解析异常的端口。
 
-候选JSON临时存储到输出目录的隐藏.part文件，内存保存时间和磁盘位置。临时磁盘占用取决于候选电梯量。凑齐后一次性发布完整文件并清理临时数据；不完整时不生成最终data.txt。输出文件已存在则拒绝覆盖，重新采样前将旧文件另存或使用其他--output路径。强制终止可能留下隐藏临时文件，不能当成完成的数据文件。
+候选消息临时存储到输出目录的隐藏.part文件，内存保存时间、磁盘位置和端口。凑齐后先发布索引，再发布数据文件。输出或索引任一已存在时拒绝覆盖，重新采样前将旧文件另存或使用其他--output路径。旧格式曾改写端口值，缺少新版索引，需重新采样。搬运新版样本时两份文件要放在同一目录并保持同名配对，例如data-other.txt和data-other.txt.index。
 
-完成后可检查行数：
+原始消息数量看采样结束时的输出，也可以统计索引中除表头外的行数：
 
 ```bash
-wc -l /home/xiong/projects/YX2602_FAULTRECOG/data.txt
+tail -n +2 /home/xiong/projects/YX2602_FAULTRECOG/data.txt.index | wc -l
 ```
 
-应为10000。仅行数不足以证明字段有效，Flink入口还会进行完整校验。文件中同梯10条采用历史采样时的原始时间间隔，不重新排列成当前时间。
+一条原消息可能贡献多条单梯心跳，因此原始消息数量可以少于10000。计数不受原文内部换行影响。单梯样本总数仍为10000。
 
 ## 3. 一次性Flink导入
 
@@ -89,13 +89,13 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh import \
   /home/xiong/projects/YX2602_FAULTRECOG/data-other.txt
 ```
 
-脚本以YARN Application提交com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob，分发配置与数据文件，应用名为yx2602-heartbeat-file-test。**每次成功通过文件检查后都会清空HB_STATE_TEST已有行**；不会删除或清空HB_STATE，不加载生产Savepoint，也不调用生产KafkaSource。
+脚本以YARN Application提交com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob，一起分发配置、数据和索引，应用名为yx2602-heartbeat-file-test。**每次成功通过文件检查后都会清空HB_STATE_TEST已有行**；不会删除或清空HB_STATE，不加载生产Savepoint，也不调用生产KafkaSource。
 
-入口先检查1000台、每台10条、单行恰好一台有效电梯、同梯时间严格递增，并计算SHA256。文件不完整或解析校验不通过时，不开始清理测试表。已有测试表结构不属于本测试程序时会拒绝操作；不自动DROP表。
+入口先核对原文与索引能否配对、每个选中端口能否解析，以及是否满足1000台、每台10条、同梯时间严格递增，再对两份文件分别计算SHA256。文件不完整或选中端口校验不通过时，不开始清理测试表。已有测试表结构不属于本测试程序时会拒绝操作；不自动DROP表。
 
-上游文件读取、校验和拆分固定单路，保证每梯记录顺序；keyBy后的判断及Test Sink使用配置的parallelism。复用原校验/解析类，只有测试Split/Ordering实例的最大年龄设为Long.MAX_VALUE。未来时间容忍、JSON/字段合法性及重复新旧规则仍保留。
+复用原校验和解析类处理整条原始消息，拆分后按索引保留选中端口写入测试表。端口解析错误写到测试作业的TaskManager日志，可搜索“测试样本端口解析错误”并用Topic、分区、offset找回原文。上游文件读取、校验和拆分固定单路，保证每梯记录顺序；keyBy后的判断及Test Sink使用配置的parallelism。测试Split/Ordering实例关闭过期过滤。
 
-文件在TaskManager逐行读取，不将10000条原文嵌入JobGraph；结束时再次核对文件SHA256。Sink复用原异步批量写入器、专用测试Store及10槽位历史结构，完成后刷出最后一批。不自动重启/循环重放；失败时可能留下部分测试数据，排除问题后重新运行入口会重新校验和清空测试表。
+TaskManager按索引中的字节长度读取每条原文，结束时再次核对两份文件的SHA256。Sink复用原异步批量写入器、专用测试Store及10槽位历史结构，完成后刷出最后一批。不自动重启/循环重放；失败时可能留下部分测试数据，排除问题后重新运行入口会重新校验和清空测试表。
 
 请等待该Application最终FINISHED，而不只是看到提交成功。完成后查询：
 
