@@ -1,0 +1,174 @@
+# 手动采样、文件一次性导入与测试表时间推进
+
+手动测试使用统一脚本 bin/heartbeat-test.sh。采样、一次性导入和常驻更新时间分别通过 sample、import 和 advance-time 子命令执行。原HeartbeatReaderJob、KafkaSource、解析器、生产Sink、原配置和建表SQL均未修改。
+
+## 固定约定
+
+| 项目 | 行为 |
+| --- | --- |
+| 采样来源 | 当前配置的输入Topic，可通过采样工具的--topics覆盖 |
+| 读取起点 | 按Kafka记录时间戳查最近30分钟；不足时继续等待新消息 |
+| 电梯数量 | 1000台，以最先凑齐10个不同CreatedDate的有效电梯为准 |
+| 每梯数据 | 10条有效单梯心跳，按CreatedDate严格递增写文件 |
+| 文件 | UTF-8、每行一个JSON，共10000行，默认项目根目录data.txt |
+| 一次性导入 | 固定写入PUBLIC.HB_STATE_TEST，导入前自动清空该测试表 |
+| 测试表结构 | 复用现有字段：每梯10条历史及1条最新快照，总计11000行 |
+| 时间语义 | 保留文件原始CreatedDate，仅测试链路关闭10分钟过期过滤 |
+| 常驻更新 | 每30秒将测试表全部行的CreatedDate和CREATED_TIME_MS同时加30秒 |
+
+采样使用固定Kafka消费者组 `heartbeat-test-sampler`，手动分配分区且不提交消费位点。每次启动都按当时的Kafka记录时间戳定位最近30分钟的读取起点。不会修改原消费组位点，不向Kafka或生产异常Topic写消息。原有业务作业可以继续运行。
+
+测试表还使用专用二进制类型HeartbeatTestRowV4、HeartbeatTestKeyV2及独立索引，辅助控制缓存为HB_STATE_TEST_CONTROL。测试操作使用该控制缓存互斥；导入作业完成前不能启动时间更新程序，重新导入前必须停止更新时间程序。所有表名固定，不接受指定生产表名的参数。
+
+## 1. 内网编译准备
+
+测试入口包含 HeartbeatTestTool.java、HeartbeatTestIgniteStore.java、HeartbeatFileTestJob.java 和 bin/heartbeat-test.sh。在内网用 Java 11 构建：
+
+```bash
+source /opt/flink-1.20.5/conf/cdh-env.sh
+export JAVA_HOME=/opt/java11
+export PATH=/opt/java11/bin:$PATH
+cd /home/xiong/projects/YX2602_FAULTRECOG
+mvn -DskipTests clean package
+```
+
+如果有提交节点日志采集器/统计程序正在使用该目录JAR，先记录并停止这些辅助进程，编译完成后重新启动；不需要为新增入口停止业务Flink作业或重启Ignite。此处生成的是正常构建产物，不额外整理部署压缩包。
+
+所有工具默认读取原config/local.properties中的连接及认证参数，只读配置，不写回。Test Sink的历史条数固定10，不加载生产共享HDFS历史条数策略。
+
+## 2. 手动采集data.txt
+
+使用配置中的Topic列表：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh sample
+```
+
+只采heartbeat3时：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh sample \
+  --topics heartbeat3
+```
+
+指定另一份连接配置或输出路径：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh sample \
+  --config /实际路径/local.properties \
+  --topics heartbeat1,heartbeat2,heartbeat3 \
+  --output /home/xiong/projects/YX2602_FAULTRECOG/data.txt
+```
+
+程序每约10秒显示已凑齐梯数、候选数及读取消息数。读取历史不足时会继续运行等待实时数据，不以少量样本冒充1000台。有效性使用原HeartbeatValidator及HeartbeatSplitter，空端口、不合法端口和重复业务时间不计入每梯10条。
+
+为让每行仅解析出一台有效电梯，文件保留原公共字段和目标端口值，将非目标端口EId设为0（其他原字段保留）。增加_heartbeat_test_source对象保存原Topic、分区、offset及Kafka时间戳。文件不是未拆分的原始消息列表；它可直接交给本测试入口读取，并继续走原解析规则。
+
+候选JSON临时存储到输出目录的隐藏.part文件，内存保存时间和磁盘位置。临时磁盘占用取决于候选电梯量。凑齐后一次性发布完整文件并清理临时数据；不完整时不生成最终data.txt。输出文件已存在则拒绝覆盖，重新采样前将旧文件另存或使用其他--output路径。强制终止可能留下隐藏临时文件，不能当成完成的数据文件。
+
+完成后可检查行数：
+
+```bash
+wc -l /home/xiong/projects/YX2602_FAULTRECOG/data.txt
+```
+
+应为10000。仅行数不足以证明字段有效，Flink入口还会进行完整校验。文件中同梯10条采用历史采样时的原始时间间隔，不重新排列成当前时间。
+
+## 3. 一次性Flink导入
+
+先确认没有时间更新程序运行，再执行：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh import
+```
+
+使用其他数据文件时，传入它的绝对路径：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh import \
+  /home/xiong/projects/YX2602_FAULTRECOG/data-other.txt
+```
+
+脚本以YARN Application提交com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob，分发配置与数据文件，应用名为yx2602-heartbeat-file-test。**每次成功通过文件检查后都会清空HB_STATE_TEST已有行**；不会删除或清空HB_STATE，不加载生产Savepoint，也不调用生产KafkaSource。
+
+入口先检查1000台、每台10条、单行恰好一台有效电梯、同梯时间严格递增，并计算SHA256。文件不完整或解析校验不通过时，不开始清理测试表。已有测试表结构不属于本测试程序时会拒绝操作；不自动DROP表。
+
+上游文件读取、校验和拆分固定单路，保证每梯记录顺序；keyBy后的判断及Test Sink使用配置的parallelism。复用原校验/解析类，只有测试Split/Ordering实例的最大年龄设为Long.MAX_VALUE。未来时间容忍、JSON/字段合法性及重复新旧规则仍保留。
+
+文件在TaskManager逐行读取，不将10000条原文嵌入JobGraph；结束时再次核对文件SHA256。Sink复用原异步批量写入器、专用测试Store及10槽位历史结构，完成后刷出最后一批。不自动重启/循环重放；失败时可能留下部分测试数据，排除问题后重新运行入口会重新校验和清空测试表。
+
+请等待该Application最终FINISHED，而不只是看到提交成功。完成后查询：
+
+```sql
+SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST;
+SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE SLOT=-1;
+SELECT COUNT(*) FROM PUBLIC.HB_STATE_TEST WHERE SLOT>=0;
+SELECT EID, COUNT(*) FROM PUBLIC.HB_STATE_TEST GROUP BY EID LIMIT 20;
+```
+
+预期分别为11000、1000、10000，每梯11行。其中最新快照与一条历史代表同一次心跳，所以是10000条不同心跳，不是11000次推送。导入后验证不通过会报告错误，不能视为完整导入。
+
+测试Flink入口使用配置中的Checkpoint存储，Flink以新JobID分目录，不恢复旧状态。命令行直接使用新Java入口时参数为 `--config FILE --data FILE [--job-name NAME]`。脚本不会自动启动监控采集器；需要性能摘要时可用原collect-heartbeat-logs.sh为测试Application单独采集。
+
+## 4. 启动常驻时间更新程序
+
+确认一次性导入已FINISHED后，在提交节点运行：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh advance-time
+```
+
+程序在第一次等待30秒后更新，后续按30秒周期执行，单线程不重叠。每次使用固定测试表的UPDATE，同时执行：
+
+```sql
+CREATEDDATE = DATEADD('SECOND',30,CREATEDDATE)
+CREATED_TIME_MS = CREATED_TIME_MS + 30000
+```
+
+历史行和SLOT=-1一起推进；UpdatedDate、SendTime、业务字段、DB_SEQUENCE、STORED_AT_MS、PART_DAY等全部保持不变。跨日后PART_DAY仍是采样时的日期，这是按“其他字段不变”保留的行为。
+
+保留历史时间意味着加30秒不会自动把旧数据校准到当前时钟。它只是让已有测试窗口整体平移，不新增心跳、不重新读取data.txt、不重放Kafka，也不代表原业务链路收到新消息。系统时间跳变或程序中断期间不会按当前时间重新对齐。
+
+后台运行可使用：
+
+```bash
+mkdir -p /home/xiong/projects/YX2602_FAULTRECOG/logs
+nohup bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh advance-time \
+  > /home/xiong/projects/YX2602_FAULTRECOG/logs/heartbeat-test-time.log 2>&1 < /dev/null &
+```
+
+查看和停止：
+
+```bash
+tail -F /home/xiong/projects/YX2602_FAULTRECOG/logs/heartbeat-test-time.log
+ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatTestTool advance-time'
+```
+
+用 `kill 实际测试更新时间进程PID` 停止，正常关闭时释放测试锁。前台运行按Ctrl+C。不要为停止此工具重启Ignite或停止生产Flink作业。
+
+启动时确认测试表11000行；后续条数改变、测试锁丢失、表消失或客户端错误时退出。对响应丢失的加法UPDATE不盲目重试，避免一次周期加60秒；异常后先检查测试状态，必要时重新导入再启动。原生内存淘汰可能使测试记录或控制键消失，此时需恢复测试数据；本工具不提供集群故障恢复。
+
+## 异常退出遗留锁
+
+kill -9或节点故障可能留下HB_STATE_TEST_CONTROL中的锁。确认测试导入Application及时间更新进程全部停止后，才能明确释放：
+
+```bash
+/opt/java11/bin/java \
+  --add-opens=java.base/java.nio=ALL-UNNAMED \
+  --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+  --add-opens=java.base/java.lang=ALL-UNNAMED \
+  --add-opens=java.base/java.util=ALL-UNNAMED \
+  --add-opens=java.base/java.io=ALL-UNNAMED \
+  -cp '/home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar:/opt/flink-1.20.5/lib/*' \
+  com.hitachi.yx2602.heartbeat.HeartbeatTestTool release-lock --confirm-stopped
+```
+
+此命令仅释放测试控制键，不清表。它不会自动判断其他机器上是否仍有测试程序；不要用来绕过正常运行的锁。两个测试进程共用一个测试表，不是两个并行数据集。
+
+## 本地验证与现场验收
+
+本地测试使用独立回环地址的Ignite 2.18.0及真实Flink运行时。已覆盖采样去重/排序/单梯提取、最近30分钟起点和空历史回退、完整文件门禁、1000×10一次性导入、旧测试行清理、11000行时间字段一起加30秒且其他列不变、互斥和失锁退出。测试对生产结构HB_STATE保留样本，逐次比较完整行内容前后相同。
+
+最终JAR另以独立Java进程连接测试服务，验证专用表创建、写入和时间UPDATE不需要在Ignite服务端部署应用类。脚本通过Bash语法和提交参数模拟检查；内网Kafka实际采集和YARN文件分发还需现场运行验收，未连接或修改真实内网服务。未生成部署压缩包。
+
+2026-12-02验证：新增功能7项工具测试、3项真实Flink/Ignite集成测试及1项独立JAR测试均通过；全量275项单测及11项集成测试的功能检查通过，共286项。原有PackagedPerformanceReportIT的watch场景在Windows退出后存在临时process.log占用，常规清理阶段报错；最终全量验证仅通过命令参数 `-Djunit.jupiter.tempdir.cleanup.mode.default=NEVER` 保留临时目录，原测试和业务文件均未改动，所有功能断言仍执行。
