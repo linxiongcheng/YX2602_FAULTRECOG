@@ -150,20 +150,15 @@ ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatTestTool advance
 
 ## 异常退出遗留锁
 
-kill -9或节点故障可能留下HB_STATE_TEST_CONTROL中的锁。确认测试导入Application及时间更新进程全部停止后，才能明确释放：
+kill -9或节点故障可能留下HB_STATE_TEST_CONTROL中的锁。新版启动import或advance-time时会先检查锁的持有者。若YARN确认该应用已FINISHED、FAILED或KILLED，或者锁来自同一Linux系统启动、同一进程命名空间和同一用户且对应PID已消失，就自动释放。运行中的程序仍占有锁。YARN状态查不到、进程来自其他节点或系统已重启时，需要人工核实。
+
+旧版锁只记录操作名称和随机编号。升级后若仍有这种锁，先确认所有测试导入Application及时间更新进程都已停止，再执行一次：
 
 ```bash
-/opt/java11/bin/java \
-  --add-opens=java.base/java.nio=ALL-UNNAMED \
-  --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
-  --add-opens=java.base/java.lang=ALL-UNNAMED \
-  --add-opens=java.base/java.util=ALL-UNNAMED \
-  --add-opens=java.base/java.io=ALL-UNNAMED \
-  -cp '/home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar:/opt/flink-1.20.5/lib/*' \
-  com.hitachi.yx2602.heartbeat.HeartbeatTestTool release-lock --confirm-stopped
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh release-lock --confirm-stopped
 ```
 
-此命令仅释放测试控制键，不清表。它不会自动判断其他机器上是否仍有测试程序；不要用来绕过正常运行的锁。两个测试进程共用一个测试表，不是两个并行数据集。
+该命令只释放测试控制键。之后按原命令重试导入或启动更新时间程序。
 
 ## 本地验证与现场验收
 

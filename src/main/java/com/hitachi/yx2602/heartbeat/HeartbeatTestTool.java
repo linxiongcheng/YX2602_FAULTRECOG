@@ -7,30 +7,39 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.ObjIntConsumer;
 
 /** Manually invoked test tools. All Ignite writes are confined to the fixed test-store implementation. */
 public final class HeartbeatTestTool {
     static final int ELEVATORS = 1000, PER_ELEVATOR = 10;
     static final String ROOT = "/home/xiong/projects/YX2602_FAULTRECOG";
+    private static final String SAMPLE_INDEX_HEADER = "heartbeat-sample-v1\tbytes\ttopic\tpartition\toffset\ttimestamp\tports\tkey_base64";
 
     private HeartbeatTestTool() { }
 
@@ -39,7 +48,11 @@ public final class HeartbeatTestTool {
         ReaderConfig config = ReaderConfig.load(options.config, options.topics);
         switch (options.mode) {
             case "sample": sample(config, options.output); break;
-            case "advance-time": advance(config); break;
+            case "advance-time":
+                HeartbeatTestIgniteStore.recoverLock(config.ignite);
+                advance(config);
+                break;
+            case "recover-lock": HeartbeatTestIgniteStore.recoverLock(config.ignite); break;
             case "release-lock":
                 if (!options.confirmStopped) throw new IllegalArgumentException("先确认测试程序全部停止，再传--confirm-stopped释放遗留锁");
                 HeartbeatTestIgniteStore.releaseStaleLock(config.ignite);
@@ -69,7 +82,7 @@ public final class HeartbeatTestTool {
             if (!sampler.complete()) throw new InterruptedException("采样未完成，不生成不完整data.txt");
             int messages = sampler.finish();
             System.out.println("采样完成: " + output.toAbsolutePath() + "，原始Kafka消息=" + messages
-                    + "，1000台梯、每台10条，共10000条单梯心跳。索引: " + HeartbeatSampleFile.indexPath(output));
+                    + "，1000台梯、每台10条，共10000条单梯心跳。索引: " + indexPath(output));
         }
     }
 
@@ -124,6 +137,76 @@ public final class HeartbeatTestTool {
         }
     }
 
+    /** Read and write the index separately so sampled Kafka payloads keep their original bytes. */
+    static Path indexPath(Path data) { return data.resolveSibling(data.getFileName() + ".index"); }
+
+    static String sourceId(String topic, int partition, long offset) { return topic + ":" + partition + ":" + offset; }
+
+    static int portBit(int port) { return 1 << (port - 1); }
+
+    static void writeIndexHeader(BufferedWriter index) throws IOException {
+        index.write(SAMPLE_INDEX_HEADER);
+        index.newLine();
+    }
+
+    static void writeIndexEntry(BufferedWriter index, RawHeartbeat raw, int ports) throws IOException {
+        String key = raw.key == null ? "-" : Base64.getEncoder().encodeToString(raw.key);
+        index.write(raw.value.length + "\t" + raw.topic + "\t" + raw.partition + "\t" + raw.offset
+                + "\t" + raw.kafkaTimestampMs + "\t" + ports + "\t" + key);
+        index.newLine();
+    }
+
+    static String scanSample(Path data, ObjIntConsumer<RawHeartbeat> action) throws IOException {
+        Path index = indexPath(data);
+        if (!Files.isRegularFile(index)) {
+            throw new IOException("缺少采样索引 " + index + "，请用新版 sample 命令重新生成数据");
+        }
+        MessageDigest dataHash = sha256(), indexHash = sha256();
+        long remaining = Files.size(data);
+        try (DigestInputStream dataInput = new DigestInputStream(
+                    new BufferedInputStream(Files.newInputStream(data)), dataHash);
+             DigestInputStream indexInput = new DigestInputStream(Files.newInputStream(index), indexHash);
+             BufferedReader reader = new BufferedReader(new InputStreamReader(indexInput, StandardCharsets.UTF_8.newDecoder()))) {
+            if (!SAMPLE_INDEX_HEADER.equals(reader.readLine())) throw new IOException("采样索引格式不正确: " + index);
+            String line;
+            int row = 0;
+            while ((line = reader.readLine()) != null) {
+                row++;
+                String[] parts = line.split("\t", -1);
+                try {
+                    if (parts.length != 7 || !parts[1].matches("[A-Za-z0-9._-]+")) {
+                        throw new IllegalArgumentException("索引列不完整");
+                    }
+                    int length = Integer.parseInt(parts[0]);
+                    int partition = Integer.parseInt(parts[2]);
+                    long offset = Long.parseLong(parts[3]);
+                    long timestamp = Long.parseLong(parts[4]);
+                    int ports = Integer.parseInt(parts[5]);
+                    byte[] key = parts[6].equals("-") ? null : Base64.getDecoder().decode(parts[6]);
+                    if (length <= 0 || length >= remaining || partition < 0 || offset < 0 || ports < 1 || ports > 7) {
+                        throw new IllegalArgumentException("字节长度、来源或端口不合法");
+                    }
+                    byte[] value = dataInput.readNBytes(length);
+                    if (value.length != length || dataInput.read() != '\n') {
+                        throw new IOException("数据与索引不匹配，消息序号=" + row);
+                    }
+                    remaining -= (long) length + 1;
+                    action.accept(new RawHeartbeat(value, key, parts[1], partition, offset, timestamp), ports);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("测试样本第 " + row + " 条消息: " + e.getMessage(), e);
+                }
+            }
+            if (remaining != 0 || dataInput.read() != -1) throw new IOException("数据文件还有未被索引的字节: " + data);
+        }
+        return Base64.getEncoder().encodeToString(dataHash.digest()) + ":"
+                + Base64.getEncoder().encodeToString(indexHash.digest());
+    }
+
+    private static MessageDigest sha256() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException failure) { throw new IllegalStateException("SHA-256不可用", failure); }
+    }
+
     static final class ValidatedSample {
         final String checksum;
         final Map<String, Integer> portsBySource;
@@ -139,8 +222,8 @@ public final class HeartbeatTestTool {
         HeartbeatSplitter splitter = new HeartbeatSplitter();
         Map<Long, long[]> counts = new HashMap<>();
         Map<String, Integer> portsBySource = new HashMap<>();
-        String hash = HeartbeatSampleFile.scan(path, (raw, ports) -> {
-            String source = HeartbeatSampleFile.sourceId(raw.topic, raw.partition, raw.offset);
+        String hash = scanSample(path, (raw, ports) -> {
+            String source = sourceId(raw.topic, raw.partition, raw.offset);
             if (portsBySource.putIfAbsent(source, ports) != null) {
                 throw new IllegalArgumentException("重复的Kafka消息: " + source);
             }
@@ -150,7 +233,7 @@ public final class HeartbeatTestTool {
             HeartbeatSplitter.Result split = splitter.split(valid.valid, now);
             int found = 0;
             for (ElevatorUpdate update : split.valid) {
-                int port = HeartbeatSampleFile.portBit(update.port);
+                int port = portBit(update.port);
                 if ((ports & port) == 0) continue;
                 found |= port;
                 long[] state = counts.computeIfAbsent(update.elevatorId, ignored -> new long[2]);
@@ -201,7 +284,7 @@ public final class HeartbeatTestTool {
 
         Sampler(Path output, ReaderConfig config, int required) throws IOException {
             this.output = output.toAbsolutePath(); this.required = required;
-            if (Files.exists(this.output) || Files.exists(HeartbeatSampleFile.indexPath(this.output))) {
+            if (Files.exists(this.output) || Files.exists(indexPath(this.output))) {
                 throw new IOException("输出文件或索引已存在，拒绝覆盖: " + output);
             }
             Files.createDirectories(this.output.getParent());
@@ -226,7 +309,7 @@ public final class HeartbeatTestTool {
                 if (candidate.contains(update.createdTimeMs)) continue;
                 if (position < 0) position = spoolMessage(raw);
                 candidate.times[candidate.count] = update.createdTimeMs;
-                candidate.ports[candidate.count] = HeartbeatSampleFile.portBit(update.port);
+                candidate.ports[candidate.count] = portBit(update.port);
                 candidate.positions[candidate.count++] = position;
                 if (candidate.count == PER_ELEVATOR) {
                     chosen.put(update.elevatorId, candidate); pending.remove(update.elevatorId);
@@ -277,17 +360,17 @@ public final class HeartbeatTestTool {
             ordered.sort(Comparator.comparingLong((SelectedMessage message) -> message.createdTime)
                     .thenComparingLong(message -> message.position));
             Path dataTemp = Files.createTempFile(output.getParent(), ".heartbeat-data-", ".tmp");
-            Path index = HeartbeatSampleFile.indexPath(output), indexTemp = null;
+            Path index = indexPath(output), indexTemp = null;
             try {
                 indexTemp = Files.createTempFile(output.getParent(), ".heartbeat-index-", ".tmp");
                 try (BufferedOutputStream data = new BufferedOutputStream(Files.newOutputStream(dataTemp));
                      BufferedWriter metadata = Files.newBufferedWriter(indexTemp, StandardCharsets.UTF_8)) {
-                    HeartbeatSampleFile.writeHeader(metadata);
+                    writeIndexHeader(metadata);
                     for (SelectedMessage message : ordered) {
                         RawHeartbeat raw = readMessage(message.position);
                         data.write(raw.value);
                         data.write('\n');
-                        HeartbeatSampleFile.writeEntry(metadata, raw, message.ports);
+                        writeIndexEntry(metadata, raw, message.ports);
                     }
                 }
                 // Publish the data last so its presence means the index is already available.
@@ -316,8 +399,8 @@ public final class HeartbeatTestTool {
         Path config = Paths.get(ROOT, "config/local.properties"), output = Paths.get(ROOT, "data.txt");
 
         static Options parse(String[] args) {
-            if (args.length == 0 || !Arrays.asList("sample", "advance-time", "release-lock").contains(args[0])) {
-                throw new IllegalArgumentException("Usage: sample|advance-time|release-lock [--config PATH] [--topics LIST] [--output data.txt] [--confirm-stopped]");
+            if (args.length == 0 || !Arrays.asList("sample", "advance-time", "recover-lock", "release-lock").contains(args[0])) {
+                throw new IllegalArgumentException("Usage: sample|advance-time|recover-lock|release-lock [--config PATH] [--topics LIST] [--output data.txt] [--confirm-stopped]");
             }
             Options value = new Options(); value.mode = args[0];
             java.util.Set<String> seen = new java.util.HashSet<>();

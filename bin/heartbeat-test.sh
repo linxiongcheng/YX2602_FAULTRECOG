@@ -18,7 +18,8 @@ usage() {
   printf '%s\n' \
     'Usage: bash bin/heartbeat-test.sh sample [--topics LIST] [--config FILE] [--output FILE]' \
     '       bash bin/heartbeat-test.sh import [/absolute/path/data.txt]' \
-    '       bash bin/heartbeat-test.sh advance-time [--config FILE]'
+    '       bash bin/heartbeat-test.sh advance-time [--config FILE]' \
+    '       bash bin/heartbeat-test.sh release-lock --confirm-stopped [--config FILE]'
 }
 
 command="${1:-}"
@@ -55,6 +56,9 @@ case "$command" in
     export JAVA_HOME="$java_home"
     export PATH="$java_home/bin:$PATH"
 
+    "$java_home/bin/java" -Xmx256m -Dfile.encoding=UTF-8 "${java_opens[@]}" \
+      -cp "$test_classpath" com.hitachi.yx2602.heartbeat.HeartbeatTestTool recover-lock --config "$config_file"
+
     exec "$flink_home/bin/flink" run-application \
       -t yarn-application \
       "-Denv.java.home=$java_home" \
@@ -70,10 +74,10 @@ case "$command" in
       -c com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob \
       "$jar_file" --config local.properties --data "$data_name"
     ;;
-  advance-time)
+  advance-time|release-lock)
     exec "$java_home/bin/java" -Xms32m -Xmx256m -Dfile.encoding=UTF-8 \
       "${java_opens[@]}" \
-      -cp "$test_classpath" com.hitachi.yx2602.heartbeat.HeartbeatTestTool advance-time "$@"
+      -cp "$test_classpath" com.hitachi.yx2602.heartbeat.HeartbeatTestTool "$command" "$@"
     ;;
   -h|--help)
     usage

@@ -20,6 +20,8 @@ import org.apache.ignite.transactions.TransactionIsolation;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -28,6 +30,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Test-only cache owner. No caller-supplied table names, production cache handles or DROP statements. */
 final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
@@ -215,6 +221,90 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
     @Override public void close() { client.close(); }
 
     static final class Lease implements AutoCloseable {
+        private static final Path PROC = Path.of("/proc");
+        private static final Pattern CONTAINER = Pattern.compile("container_(?:e[0-9]+_)?([0-9]+_[0-9]+)_[0-9]+_[0-9]+");
+        private static final Pattern APPLICATION = Pattern.compile("application_[0-9]+_[0-9]+");
+        private static final Pattern PID = Pattern.compile("[1-9][0-9]*");
+
+        static String newToken(String action) {
+            String nonce = UUID.randomUUID().toString();
+            if ("file-import".equals(action)) {
+                String app = yarnApplication(System.getenv("CONTAINER_ID"));
+                if (app != null) return action + ":yarn:" + app + ":" + nonce;
+            }
+            if ("advance-time".equals(action)) {
+                String machine = localIdentity();
+                if (machine != null) return action + ":local:" + machine + ":" + ProcessHandle.current().pid() + ":" + nonce;
+            }
+            return action + ":" + nonce;
+        }
+
+        static String yarnApplication(String containerId) {
+            if (containerId == null) return null;
+            Matcher match = CONTAINER.matcher(containerId);
+            return match.matches() ? "application_" + match.group(1) : null;
+        }
+
+        static boolean hasExited(String token) {
+            String[] fields = token.split(":", -1);
+            if (fields.length == 4 && "file-import".equals(fields[0]) && "yarn".equals(fields[1])
+                    && APPLICATION.matcher(fields[2]).matches()) {
+                return yarnFinished(fields[2]);
+            }
+            if (fields.length != 5 || !"advance-time".equals(fields[0]) || !"local".equals(fields[1])
+                    || !PID.matcher(fields[3]).matches()) return false;
+            String machine = localIdentity();
+            return machine != null && machine.equals(fields[2]) && Files.notExists(PROC.resolve(fields[3]));
+        }
+
+        private static String localIdentity() {
+            try {
+                String bootId = Files.readString(PROC.resolve("sys/kernel/random/boot_id")).trim();
+                Object namespace = Files.getAttribute(PROC.resolve("self/ns/pid"), "unix:ino");
+                Object user = Files.getAttribute(PROC.resolve("self"), "unix:uid");
+                if (!bootId.isEmpty()) return bootId + "/" + namespace + "/" + user;
+            } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+                // Linux process ownership cannot be determined here.
+            }
+            return null;
+        }
+
+        private static boolean yarnFinished(String application) {
+            Path report = null;
+            Process command = null;
+            try {
+                report = Files.createTempFile("heartbeat-test-yarn-", ".log");
+                command = new ProcessBuilder("yarn", "application", "-status", application)
+                        .redirectErrorStream(true).redirectOutput(report.toFile()).start();
+                return command.waitFor(15, TimeUnit.SECONDS) && command.exitValue() == 0
+                        && yarnFinished(application, Files.readString(report));
+            } catch (IOException unavailable) {
+                return false;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            } finally {
+                if (command != null && command.isAlive()) command.destroyForcibly();
+                if (report != null) {
+                    try { Files.deleteIfExists(report); }
+                    catch (IOException ignored) { report.toFile().deleteOnExit(); }
+                }
+            }
+        }
+
+        static boolean yarnFinished(String application, String report) {
+            String reportedId = null;
+            String state = null;
+            for (String line : report.split("\\R")) {
+                String[] field = line.trim().split(":", 2);
+                if (field.length != 2) continue;
+                String value = field[1].trim();
+                if ("Application-Id".equals(field[0].trim())) reportedId = value;
+                if ("State".equals(field[0].trim())) state = value;
+            }
+            return application.equals(reportedId) && ("FINISHED".equals(state) || "FAILED".equals(state) || "KILLED".equals(state));
+        }
+
         final String token;
         private final IgniteClient client;
         private final Thread shutdown;
@@ -222,12 +312,12 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
 
         Lease(IgniteConfig config, String action) {
             client = connect(config);
-            token = action + ":" + UUID.randomUUID();
+            token = newToken(action);
             try {
                 ClientCache<String, String> control = client.getOrCreateCache(new ClientCacheConfiguration()
                         .setName(CONTROL).setAtomicityMode(CacheAtomicityMode.ATOMIC).setCacheMode(CacheMode.PARTITIONED));
                 if (!control.putIfAbsent("owner", token)) {
-                    throw new IllegalStateException("已有测试导入/更新时间程序运行；先停止它。异常退出遗留锁可用release-lock确认释放。");
+                    throw new IllegalStateException("测试表已被另一个程序占用，请检查正在运行的测试任务");
                 }
             } catch (RuntimeException failure) { client.close(); throw failure; }
             shutdown = new Thread(this::release, "heartbeat-test-release-lock");
@@ -248,9 +338,31 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
         }
     }
 
-    static void releaseStaleLock(IgniteConfig config) {
-        try (IgniteClient client = connect(config)) {
-            if (client.cacheNames().contains(CONTROL)) client.<String, String>cache(CONTROL).remove("owner");
+    static void recoverLock(IgniteConfig config) {
+        if (recoverLock(config, Lease::hasExited)) {
+            System.out.println("已自动释放退出程序留下的测试表锁");
         }
+    }
+
+    static boolean recoverLock(IgniteConfig config, Predicate<String> checkExited) {
+        try (IgniteClient client = connect(config)) {
+            if (!client.cacheNames().contains(CONTROL)) return false;
+            ClientCache<String, String> control = client.cache(CONTROL);
+            String owner = control.get("owner");
+            if (owner == null) return false;
+            if (!checkExited.test(owner)) {
+                // The holder may have exited normally while its status was being checked.
+                if (control.get("owner") == null) return false;
+                throw new IllegalStateException("测试表仍被占用或无法确认持有者已退出。"
+                        + "确认所有测试程序停止后可运行 heartbeat-test.sh release-lock --confirm-stopped。");
+            }
+            if (control.remove("owner", owner)) return true;
+            if (control.get("owner") != null) throw new IllegalStateException("测试表锁已被另一个程序取得，请检查运行状态");
+            return false;
+        }
+    }
+
+    static void releaseStaleLock(IgniteConfig config) {
+        recoverLock(config, owner -> true);
     }
 }

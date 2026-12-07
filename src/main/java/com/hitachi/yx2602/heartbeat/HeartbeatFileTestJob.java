@@ -59,10 +59,10 @@ public final class HeartbeatFileTestJob {
                 .name("test-parser-errors").uid("heartbeat-test-parser-errors-v1").setParallelism(1);
         Map<String, Integer> portsBySource = sample.portsBySource;
         split.filter(update -> {
-                    String source = HeartbeatSampleFile.sourceId(update.sourceTopic, update.sourcePartition, update.sourceOffset);
+                    String source = HeartbeatTestTool.sourceId(update.sourceTopic, update.sourcePartition, update.sourceOffset);
                     Integer ports = portsBySource.get(source);
                     if (ports == null) throw new IllegalStateException("采样索引没有找到来源=" + source);
-                    return (ports & HeartbeatSampleFile.portBit(update.port)) != 0;
+                    return (ports & HeartbeatTestTool.portBit(update.port)) != 0;
                 })
                 .name("test-selected-ports").uid("heartbeat-test-selected-ports-v1").setParallelism(1)
                 .keyBy(update -> update.elevatorId)
@@ -79,7 +79,7 @@ public final class HeartbeatFileTestJob {
         FileSource(String file, String checksum) { this.file = file; this.checksum = checksum; }
 
         @Override public void run(SourceContext<RawHeartbeat> context) throws Exception {
-            String actual = HeartbeatSampleFile.scan(Paths.get(file), (record, ports) -> {
+            String actual = HeartbeatTestTool.scanSample(Paths.get(file), (record, ports) -> {
                 if (!running) return;
                 synchronized (context.getCheckpointLock()) { context.collect(record); }
             });

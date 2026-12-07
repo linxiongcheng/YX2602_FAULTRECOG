@@ -151,4 +151,21 @@ class HeartbeatManualTestIntegrationTest {
         }
         try (HeartbeatTestIgniteStore.Lease ignored = HeartbeatTestIgniteStore.acquire(config.ignite, "next")) { }
     }
+
+    @Test void recoveryKeepsUnknownOwnersAndReclaimsOnlyTheCheckedToken() {
+        try (HeartbeatTestIgniteStore.Lease lease = HeartbeatTestIgniteStore.acquire(config.ignite, "legacy");
+             org.apache.ignite.client.IgniteClient client = HeartbeatTestIgniteStore.connect(config.ignite)) {
+            org.apache.ignite.client.ClientCache<String, String> control = client.cache(HeartbeatTestIgniteStore.CONTROL);
+            assertThrows(IllegalStateException.class, () -> HeartbeatTestIgniteStore.recoverLock(config.ignite));
+            assertEquals(lease.token, control.get("owner"));
+            assertThrows(IllegalStateException.class, () -> HeartbeatTestIgniteStore.recoverLock(config.ignite, owner -> {
+                assertEquals(lease.token, owner);
+                assertTrue(control.replace("owner", owner, "other:nonce"));
+                return true;
+            }));
+            assertEquals("other:nonce", control.get("owner"));
+            assertTrue(HeartbeatTestIgniteStore.recoverLock(config.ignite, "other:nonce"::equals));
+            assertFalse(HeartbeatTestIgniteStore.recoverLock(config.ignite, owner -> fail("没有锁时不检查状态")));
+        }
+    }
 }

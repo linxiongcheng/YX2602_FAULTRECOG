@@ -58,7 +58,7 @@ class HeartbeatTestToolTest {
         }
         assertArrayEquals(expectedFile.toByteArray(), Files.readAllBytes(file));
         int[] count = {0};
-        assertEquals(sample.checksum, HeartbeatSampleFile.scan(file, (raw, ports) -> {
+        assertEquals(sample.checksum, HeartbeatTestTool.scanSample(file, (raw, ports) -> {
             int i = count[0]++;
             assertArrayEquals(expected[i], raw.value);
             assertArrayEquals(key, raw.key);
@@ -86,7 +86,7 @@ class HeartbeatTestToolTest {
         assertNotNull(HeartbeatTestTool.validateFile(file, config(), 1));
         assertTrue(Files.readString(file).contains("\"EId1\":1"));
         assertTrue(Files.readString(file).contains("\"Speed1\":\"bad\""));
-        HeartbeatSampleFile.scan(file, (raw, ports) -> {
+        HeartbeatTestTool.scanSample(file, (raw, ports) -> {
             assertEquals(2, ports);
             HeartbeatValidator.Result validated = new HeartbeatValidator(60000).validate(raw, System.currentTimeMillis());
             HeartbeatSplitter.Result split = new HeartbeatSplitter().split(validated.valid, System.currentTimeMillis());
@@ -100,7 +100,7 @@ class HeartbeatTestToolTest {
         try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(file, config(), 1)) {
             assertThrows(java.io.IOException.class, sampler::finish);
             assertFalse(Files.exists(file));
-            assertFalse(Files.exists(HeartbeatSampleFile.indexPath(file)));
+            assertFalse(Files.exists(HeartbeatTestTool.indexPath(file)));
         }
         Files.writeString(file, "keep me");
         assertThrows(java.io.IOException.class, () -> new HeartbeatTestTool.Sampler(file, config(), 1));
@@ -117,19 +117,19 @@ class HeartbeatTestToolTest {
         assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
         Files.writeString(file, "x");
         assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
-        Files.delete(HeartbeatSampleFile.indexPath(file));
+        Files.delete(HeartbeatTestTool.indexPath(file));
         assertThrows(IOException.class, () -> HeartbeatTestTool.validateFile(file, config(), 1));
     }
 
     static void writeSample(Path file, String... messages) throws IOException {
         try (java.io.OutputStream data = Files.newOutputStream(file);
-             java.io.BufferedWriter index = Files.newBufferedWriter(HeartbeatSampleFile.indexPath(file))) {
-            HeartbeatSampleFile.writeHeader(index);
+             java.io.BufferedWriter index = Files.newBufferedWriter(HeartbeatTestTool.indexPath(file))) {
+            HeartbeatTestTool.writeIndexHeader(index);
             for (int i = 0; i < messages.length; i++) {
                 byte[] value = messages[i].getBytes(StandardCharsets.UTF_8);
                 data.write(value);
                 data.write('\n');
-                HeartbeatSampleFile.writeEntry(index, new RawHeartbeat(value, null, "heartbeat3", 0, i, 0), 1);
+                HeartbeatTestTool.writeIndexEntry(index, new RawHeartbeat(value, null, "heartbeat3", 0, i, 0), 1);
             }
         }
     }
@@ -154,6 +154,23 @@ class HeartbeatTestToolTest {
         assertThrows(IllegalArgumentException.class, () -> HeartbeatTestTool.Options.parse(new String[]{"sample", "--confirm-stopped"}));
         assertTrue(HeartbeatTestTool.Options.parse(new String[]{"release-lock", "--confirm-stopped"}).confirmStopped);
         assertThrows(IllegalArgumentException.class, () -> HeartbeatFileTestJob.Options.parse(new String[]{"--config", "x"}));
+    }
+
+    @Test void lockRecoveryRequiresAMatchingTerminalYarnApplication() {
+        String id = "application_1773724019951_534520";
+        assertEquals(id, HeartbeatTestIgniteStore.Lease.yarnApplication("container_e64_1773724019951_534520_01_000001"));
+        assertEquals(id, HeartbeatTestIgniteStore.Lease.yarnApplication("container_1773724019951_534520_01_000001"));
+        assertNull(HeartbeatTestIgniteStore.Lease.yarnApplication("application_1773724019951_534520"));
+        String header = "Application Report :\n\tApplication-Id : " + id + "\n\tState : ";
+        assertTrue(HeartbeatTestIgniteStore.Lease.yarnFinished(id, header + "FINISHED\n\tFinal-State : SUCCEEDED"));
+        assertTrue(HeartbeatTestIgniteStore.Lease.yarnFinished(id, header + "FAILED"));
+        assertTrue(HeartbeatTestIgniteStore.Lease.yarnFinished(id, header + "KILLED"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.yarnFinished(id, header + "RUNNING\n\tFinal-State : FAILED"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.yarnFinished("application_1773724019951_534521", header + "FINISHED"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.yarnFinished(id, "State : FINISHED"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.hasExited("advance-time:legacy-nonce"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.hasExited("advance-time:local:another-machine:123:nonce"));
+        assertFalse(HeartbeatTestIgniteStore.Lease.hasExited(HeartbeatTestIgniteStore.Lease.newToken("advance-time")));
     }
 
     @Test void samplingSeeksAllTopicsToThirtyMinutesAgoOrCurrentEndWithoutUsingOriginalGroup() {
