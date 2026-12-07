@@ -193,4 +193,37 @@ class HeartbeatPerformanceReportTest {
         assertTrue(report.contains("最高：400.000 条原始消息/秒"), report);
         assertTrue(report.contains("最高：0.000 条单梯更新/秒"), report);
     }
+
+    @Test void peakHandlesStaggeredParallelTimersBeyondHalfWindow() throws Exception {
+        StringBuilder text = new StringBuilder();
+        // 6 subtasks staggered by 0s, 5s, 10s, 15s, 20s, 25s (spread = 25s > 15s half-window).
+        // During windows 1..3, all 6 subtasks sustain 100/s (3000 per 30s) -> total 600/s.
+        // During windows 4..6, all 6 subtasks sustain 200/s (6000 per 30s) -> total 1200/s.
+        for (int window = 0; window < 6; window++) {
+            int count = window < 3 ? 3000 : 6000;
+            for (int task = 0; task < 6; task++) {
+                String time = NOW.plusSeconds(window * 30L + task * 5L)
+                        .atZone(java.time.ZoneId.of("Asia/Shanghai")).toString();
+                text.append(perf(time, "job", "validation", task + "/6", 0, "input=" + count));
+            }
+        }
+        String report = HeartbeatPerformanceReport.analyze(
+                Collections.singletonList(log(text.toString())), 60, false, NOW.plusSeconds(240), true);
+        assertTrue(report.contains("最高：1200.000 条原始消息/秒（约30.000秒采样窗口）"), report);
+        assertFalse(report.contains("缺少完整的并行采样窗口"));
+    }
+
+    @Test void peakStillReturnsMissingWhenStaggeredSubtaskIsAbsent() throws Exception {
+        StringBuilder text = new StringBuilder();
+        for (int window = 0; window < 4; window++) {
+            for (int task = 0; task < 5; task++) { // 5/6 subtasks present, task 5 missing
+                String time = NOW.plusSeconds(window * 30L + task * 5L)
+                        .atZone(java.time.ZoneId.of("Asia/Shanghai")).toString();
+                text.append(perf(time, "job", "validation", task + "/6", 0, "input=3000"));
+            }
+        }
+        String report = HeartbeatPerformanceReport.analyze(
+                Collections.singletonList(log(text.toString())), 60, false, NOW.plusSeconds(180), true);
+        assertTrue(report.contains("最高：—（缺少完整的并行采样窗口）"), report);
+    }
 }

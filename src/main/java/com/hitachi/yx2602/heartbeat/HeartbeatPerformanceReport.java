@@ -381,6 +381,55 @@ public final class HeartbeatPerformanceReport {
                 double rate = group.stream().mapToDouble(r -> r.value(counter) * 1000 / r.value("window_ms")).sum();
                 if (best == null || rate > best.rate) best = new Peak(rate, typicalMs);
             }
+            Peak bucketed = bucketedPeak(counter, typicalMs);
+            if (bucketed != null && (best == null || bucketed.rate > best.rate)) best = bucketed;
+            return best;
+        }
+
+        private Peak bucketedPeak(String counter, double typicalMs) {
+            long bucketMs = Math.max(1L, Math.round(typicalMs));
+            int expected = parallelism();
+            if (expected <= 0) return null;
+            long origin = Long.MAX_VALUE;
+            for (Sample sample : records) {
+                if (!regularWindow(sample, typicalMs)) continue;
+                long windowMs = Math.round(sample.value("window_ms"));
+                origin = Math.min(origin, sample.time.toEpochMilli() - windowMs);
+            }
+            if (origin == Long.MAX_VALUE) return null;
+            Map<Long, Map<Integer, double[]>> buckets = new HashMap<>();
+            for (Sample sample : records) {
+                if (!regularWindow(sample, typicalMs)) continue;
+                double windowMs = sample.value("window_ms");
+                long endMs = sample.time.toEpochMilli();
+                long startMs = endMs - Math.round(windowMs);
+                if (endMs <= startMs) continue;
+                double rate = sample.value(counter) * 1000.0 / windowMs;
+                long firstBucket = (startMs - origin) / bucketMs;
+                long lastBucket = (endMs - 1 - origin) / bucketMs;
+                for (long b = firstBucket; b <= lastBucket; b++) {
+                    long bStart = origin + b * bucketMs;
+                    long overlap = Math.min(endMs, bStart + bucketMs) - Math.max(startMs, bStart);
+                    if (overlap <= 0) continue;
+                    double[] acc = buckets.computeIfAbsent(b, ignored -> new HashMap<>())
+                            .computeIfAbsent(sample.task, ignored -> new double[2]);
+                    acc[0] += overlap;
+                    acc[1] += rate * overlap;
+                }
+            }
+            double minCoverage = bucketMs * 0.9;
+            double maxCoverage = bucketMs * 1.05;
+            Peak best = null;
+            for (Map<Integer, double[]> tasks : buckets.values()) {
+                if (tasks.size() != expected) continue;
+                double totalRate = 0;
+                boolean complete = true;
+                for (double[] acc : tasks.values()) {
+                    if (acc[0] < minCoverage || acc[0] > maxCoverage) { complete = false; break; }
+                    totalRate += acc[1] / acc[0];
+                }
+                if (complete && (best == null || totalRate > best.rate)) best = new Peak(totalRate, typicalMs);
+            }
             return best;
         }
 
