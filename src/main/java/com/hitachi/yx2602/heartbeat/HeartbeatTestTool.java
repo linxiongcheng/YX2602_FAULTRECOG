@@ -2,7 +2,6 @@ package com.hitachi.yx2602.heartbeat;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -66,7 +65,8 @@ public final class HeartbeatTestTool {
         try (Sampler sampler = new Sampler(output, config, ELEVATORS);
              KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(samplingProperties(config))) {
             initializeSampling(consumer, config, System.currentTimeMillis());
-            System.out.println("从Kafka时间戳最近30分钟开始，只读采样 " + config.inputTopics + "；不足时继续等待实时消息，不提交任何消费位点。");
+            System.out.println("从Kafka当前最新位点开始，只读采样 " + config.inputTopics
+                    + "，并过滤超过 " + (config.parserMaxAgeMs / 60000) + " 分钟的旧CreatedDate；不提交任何消费位点。");
             long nextProgress = System.currentTimeMillis();
             while (!Thread.currentThread().isInterrupted() && !sampler.complete()) {
                 for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofSeconds(1))) {
@@ -75,7 +75,8 @@ public final class HeartbeatTestTool {
                 }
                 if (System.currentTimeMillis() >= nextProgress) {
                     System.out.println("已凑齐电梯=" + sampler.chosen.size() + "/" + ELEVATORS
-                            + "，候选=" + sampler.pending.size() + "，读取原始消息=" + sampler.scanned);
+                            + "，候选=" + sampler.pending.size() + "，读取原始消息=" + sampler.scanned
+                            + "，跳过过期=" + sampler.expired);
                     nextProgress = System.currentTimeMillis() + 10000;
                 }
             }
@@ -107,13 +108,9 @@ public final class HeartbeatTestTool {
             information.forEach(partition -> partitions.add(new TopicPartition(topic, partition.partition())));
         }
         consumer.assign(partitions);
-        Map<TopicPartition, Long> request = new HashMap<>();
-        partitions.forEach(partition -> request.put(partition, now - Duration.ofMinutes(30).toMillis()));
-        Map<TopicPartition, OffsetAndTimestamp> starts = consumer.offsetsForTimes(request);
         Map<TopicPartition, Long> ends = consumer.endOffsets(partitions);
         for (TopicPartition partition : partitions) {
-            OffsetAndTimestamp offset = starts.get(partition);
-            consumer.seek(partition, offset == null ? ends.get(partition) : offset.offset());
+            consumer.seek(partition, ends.get(partition));
         }
     }
 
@@ -280,7 +277,8 @@ public final class HeartbeatTestTool {
         final int required;
         final HeartbeatValidator validator;
         final HeartbeatSplitter splitter = new HeartbeatSplitter();
-        long scanned;
+        final long maxAgeMs;
+        long scanned, expired;
 
         Sampler(Path output, ReaderConfig config, int required) throws IOException {
             this.output = output.toAbsolutePath(); this.required = required;
@@ -291,16 +289,24 @@ public final class HeartbeatTestTool {
             spoolPath = Files.createTempFile(this.output.getParent(), ".heartbeat-sample-", ".part");
             spool = new RandomAccessFile(spoolPath.toFile(), "rw");
             validator = new HeartbeatValidator(config.futureSkewMs);
+            maxAgeMs = config.parserMaxAgeMs;
         }
 
         boolean complete() { return chosen.size() == required; }
 
         void add(RawHeartbeat raw) throws IOException {
+            add(raw, System.currentTimeMillis());
+        }
+
+        void add(RawHeartbeat raw, long now) throws IOException {
             if (complete()) return;
             scanned++;
-            long now = System.currentTimeMillis();
             HeartbeatValidator.Result valid = validator.validate(raw, now);
             if (valid.valid == null) return;
+            if (now - valid.valid.createdTimeMs > maxAgeMs) {
+                expired++;
+                return;
+            }
             HeartbeatSplitter.Result split = splitter.split(valid.valid, now);
             long position = -1;
             for (ElevatorUpdate update : split.valid) {

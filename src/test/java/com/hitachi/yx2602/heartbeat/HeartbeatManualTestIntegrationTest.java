@@ -91,7 +91,8 @@ class HeartbeatManualTestIntegrationTest {
                 if (id == 1 && item == 1) ports += ",\"EId3\":2001,\"Floor3\":18";
                 if (id == 1 && item == 0) ports += ",\"EId3\":2002,\"Speed3\":\"bad\"";
                 String payload = HeartbeatTestToolTest.payload(original + item * 1000, id, item).replace("}", ports + "}");
-                sampler.add(new RawHeartbeat(payload.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 0, offset++, original));
+                sampler.add(new RawHeartbeat(payload.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 0, offset++, original),
+                        original + 10000);
             }
             assertEquals(5000, sampler.finish());
         }

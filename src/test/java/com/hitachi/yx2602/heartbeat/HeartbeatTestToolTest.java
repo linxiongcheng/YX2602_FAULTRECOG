@@ -33,7 +33,7 @@ class HeartbeatTestToolTest {
     @Test void preservesOriginalBytesAndSourceAndStoresSharedMessagesOnlyOnce() throws Exception {
         Path file = directory.resolve("data.txt");
         ReaderConfig config = config();
-        long original = System.currentTimeMillis() - 1200000;
+        long original = System.currentTimeMillis() - 60000;
         byte[][] expected = new byte[10][];
         byte[] key = {0, -1, 42};
         try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(file, config, 2)) {
@@ -173,7 +173,33 @@ class HeartbeatTestToolTest {
         assertFalse(HeartbeatTestIgniteStore.Lease.hasExited(HeartbeatTestIgniteStore.Lease.newToken("advance-time")));
     }
 
-    @Test void samplingSeeksAllTopicsToThirtyMinutesAgoOrCurrentEndWithoutUsingOriginalGroup() {
+    @Test void skipsExpiredCreatedDateMessagesDuringSampling() throws Exception {
+        Path file = directory.resolve("fresh-only.txt");
+        ReaderConfig config = config();
+        long now = System.currentTimeMillis();
+        long expiredTime = now - config.parserMaxAgeMs - 60000;
+        long freshTime = now - 60000;
+        try (HeartbeatTestTool.Sampler sampler = new HeartbeatTestTool.Sampler(file, config, 1)) {
+            for (int i = 0; i < 10; i++) {
+                String oldJson = payload(expiredTime + i * 1000, 99, i);
+                sampler.add(new RawHeartbeat(oldJson.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 0, i, now), now);
+            }
+            assertFalse(sampler.complete());
+            assertEquals(10, sampler.expired);
+            assertEquals(0, sampler.chosen.size());
+            assertEquals(0, sampler.pending.size());
+            for (int i = 0; i < 10; i++) {
+                String freshJson = payload(freshTime + i * 1000, 88, i);
+                sampler.add(new RawHeartbeat(freshJson.getBytes(StandardCharsets.UTF_8), null, "heartbeat3", 0, 10 + i, now), now);
+            }
+            assertTrue(sampler.complete());
+            assertTrue(sampler.chosen.containsKey(88L));
+            assertFalse(sampler.chosen.containsKey(99L));
+            assertEquals(10, sampler.finish());
+        }
+    }
+
+    @Test void samplingSeeksAllTopicsToCurrentEndWithoutUsingOriginalGroup() {
         Properties properties = ReaderConfigTest.properties();
         properties.setProperty("kafka.input.topic", "heartbeat1,heartbeat2,heartbeat3");
         ReaderConfig config = ReaderConfig.from(properties, key -> null);
@@ -184,15 +210,12 @@ class HeartbeatTestToolTest {
         assertNotEquals(config.groupId, client.getProperty("group.id"));
         assertEquals(client.getProperty("group.id"), HeartbeatTestTool.samplingProperties(config).getProperty("group.id"));
         class Consumer extends org.apache.kafka.clients.consumer.MockConsumer<byte[], byte[]> {
-            java.util.Map<org.apache.kafka.common.TopicPartition, Long> requested;
+            boolean offsetsForTimesCalled;
             Consumer() { super(org.apache.kafka.clients.consumer.OffsetResetStrategy.NONE); }
             @Override public java.util.Map<org.apache.kafka.common.TopicPartition, org.apache.kafka.clients.consumer.OffsetAndTimestamp>
                     offsetsForTimes(java.util.Map<org.apache.kafka.common.TopicPartition, Long> times) {
-                requested = times;
-                java.util.Map<org.apache.kafka.common.TopicPartition, org.apache.kafka.clients.consumer.OffsetAndTimestamp> result = new java.util.HashMap<>();
-                times.forEach((partition, time) -> result.put(partition, partition.topic().equals("heartbeat3")
-                        ? null : new org.apache.kafka.clients.consumer.OffsetAndTimestamp(42, time)));
-                return result;
+                offsetsForTimesCalled = true;
+                return super.offsetsForTimes(times);
             }
         }
         try (Consumer consumer = new Consumer()) {
@@ -206,10 +229,9 @@ class HeartbeatTestToolTest {
             long now = System.currentTimeMillis();
             HeartbeatTestTool.initializeSampling(consumer, config, now);
             assertEquals(3, consumer.assignment().size());
-            assertEquals(3, consumer.requested.size());
-            assertTrue(consumer.requested.values().stream().allMatch(time -> time == now - 1800000));
-            assertEquals(42, consumer.position(new org.apache.kafka.common.TopicPartition("heartbeat1", 0)));
-            assertEquals(42, consumer.position(new org.apache.kafka.common.TopicPartition("heartbeat2", 0)));
+            assertFalse(consumer.offsetsForTimesCalled);
+            assertEquals(100, consumer.position(new org.apache.kafka.common.TopicPartition("heartbeat1", 0)));
+            assertEquals(100, consumer.position(new org.apache.kafka.common.TopicPartition("heartbeat2", 0)));
             assertEquals(100, consumer.position(new org.apache.kafka.common.TopicPartition("heartbeat3", 0)));
         }
     }
