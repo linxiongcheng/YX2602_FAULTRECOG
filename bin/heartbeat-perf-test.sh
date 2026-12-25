@@ -5,6 +5,7 @@ project_dir=/home/xiong/projects/YX2602_FAULTRECOG
 flink_home=/opt/flink-1.20.5
 java_home=/opt/java11
 jar_file="$project_dir/target/heartbeat-reader-0.1.0.jar"
+perf_classpath="$jar_file:$flink_home/lib/*"
 default_config="$project_dir/config/perf-test.properties"
 default_job_name="yx2602-heartbeat3-perf-test"
 log_dir="$project_dir/logs"
@@ -45,7 +46,7 @@ case "$command" in
       exit 1
     fi
     exec "$java_home/bin/java" -Xms512m -Xmx2g -Dfile.encoding=UTF-8 \
-      -cp "$jar_file" com.hitachi.yx2602.heartbeat.tools.perf.HeartbeatPerfDataGenerator "$@"
+      -cp "$perf_classpath" com.hitachi.yx2602.heartbeat.tools.perf.HeartbeatPerfDataGenerator "$@"
     ;;
   copy)
     if [[ ! -r "$jar_file" ]]; then
@@ -53,7 +54,7 @@ case "$command" in
       exit 1
     fi
     exec "$java_home/bin/java" -Xms512m -Xmx2g -Dfile.encoding=UTF-8 \
-      -cp "$jar_file" com.hitachi.yx2602.heartbeat.tools.perf.HeartbeatPerfTopicCopier "$@"
+      -cp "$perf_classpath" com.hitachi.yx2602.heartbeat.tools.perf.HeartbeatPerfTopicCopier "$@"
     ;;
   run)
     config_file="$default_config"
