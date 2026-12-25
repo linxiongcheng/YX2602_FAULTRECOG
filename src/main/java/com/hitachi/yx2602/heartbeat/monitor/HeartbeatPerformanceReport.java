@@ -121,16 +121,16 @@ public final class HeartbeatPerformanceReport {
         String splitSimpleUnit = splitHasMessages ? "Kafka消息" : "单梯消息（旧日志）";
         boolean orderHasMessages = order.records.isEmpty()
                 || (order.hasMetric("input_messages") && order.hasMetric("accepted_messages"));
-        boolean sinkHasMessages = sink.records.isEmpty() || sink.hasMetric("committed_messages");
+        boolean sinkHasMessages = sink.records.isEmpty() || sink.hasMetric("processed_messages");
         String sinkInputCounter = (sink.records.isEmpty() || sink.hasMetric("batch_messages")) ? "batch_messages" : "batch_records";
-        String sinkCounter = sinkHasMessages ? "committed_messages" : "committed";
+        String sinkCounter = sinkHasMessages ? "processed_messages" : "committed";
         String sinkSimpleUnit = sinkHasMessages ? "Kafka消息" : "单梯更新（旧日志）";
         if (simple) {
             simpleRow(out, "消费平均", "Kafka消息", read, "input", minutes);
             simpleRow(out, "解析平均", splitSimpleUnit, split, splitCounter, minutes);
             simpleRow(out, "Ignite写入平均", sinkSimpleUnit, sink, sinkCounter, minutes);
             return out.append("最高值取同一采样窗口全部子任务的合计速率；不是各子任务各自最高值相加，也不是单秒瞬时峰值。\n\n")
-                    .append("三个指标均按Kafka消息条数统计并合计已覆盖的全部Topic和子任务（一条含多台电梯的Kafka消息按1条计，跨子任务写入按有效电梯占比折算合计）。因过期、重复、解析异常或数据库跳过，三个数字不要求相等。\n").toString();
+                    .append("三个指标均按Kafka消息条数统计并合计已覆盖的全部Topic和子任务（一条含多台电梯的Kafka消息按1条计，跨子任务写入按有效电梯占比折算合计；Ignite写入按事务处理完成条数计，包含库内判旧跳过）。因过期、重复或解析异常，三个数字不要求相等。\n").toString();
         }
         out.append("## 吞吐与覆盖\n\n| 阶段 | 单位 | 输入/秒 | 输出/秒 | 摘要数 | 子任务覆盖 | 实际样本覆盖秒 |\n")
                 .append("| --- | --- | ---: | ---: | ---: | --- | ---: |\n");
@@ -143,8 +143,8 @@ public final class HeartbeatPerformanceReport {
                 .append("窗口可能跨越请求边界；缺失子任务或采样断档会低估全作业吞吐。\n\n");
         if (splitHasMessages || sinkHasMessages) {
             out.append("附（按单梯条数参考）：分梯解析输出 ").append(split.rate("parsed"))
-                    .append(" 条单梯/秒，Ignite有效写入 ").append(sink.rate("committed"))
-                    .append(" 条单梯更新/秒。\n\n");
+                    .append(" 条单梯/秒，Ignite有效落库 ").append(sink.rate("committed"))
+                    .append(" 条单梯更新/秒（不含数据库跳过）。\n\n");
         }
         for (String name : new String[]{"validation", "split", "ordering", "ignite_sink"}) {
             Stats s = stats(stages, name);
@@ -346,6 +346,12 @@ public final class HeartbeatPerformanceReport {
                     double value = Double.parseDouble(field.getValue());
                     if (!Double.isFinite(value) || value < 0) return null;
                     sample.values.put(field.getKey(), value);
+                }
+                if (perf && "ignite_sink".equals(sample.stage)
+                        && !sample.values.containsKey("processed_messages")
+                        && sample.values.containsKey("committed_messages")) {
+                    sample.values.put("processed_messages",
+                            sample.value("committed_messages") + sample.value("skipped_messages"));
                 }
                 if (perf && sample.value("window_ms") <= 0) return null;
                 sample.event = fields.getOrDefault("event", ""); sample.checkpoint = fields.getOrDefault("checkpoint_id", "");

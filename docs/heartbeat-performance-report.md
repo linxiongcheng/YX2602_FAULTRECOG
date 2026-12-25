@@ -36,7 +36,7 @@ Ignite写入平均：8000.000 条Kafka消息/秒（已采集 28800000 条，覆�
 
 “已采集条数”仅表示日志样本中记录的总量。样本不足60分钟时，该条数、均值和最高值均不能称为完整一小时指标。未采集区间不能按0计算，也不能用平均值外推为已发生的小时总量；完整小时统计还需检查日志时间与子任务覆盖是否齐全。
 
-消费取 `validation.input`，解析取 `split.parsed_messages`，写入取 `ignite_sink.committed_messages`；三项统一按 **Kafka 消息条数**统计（一条含 1～3 台电梯的 Kafka 消息只按 1 条计；因 `keyBy(EID)` 拆到不同子任务写入时，每台有效电梯按 `1/该消息有效电梯数` 精确折算，全部子任务合计即为写入的 Kafka 消息条数）。数据库 `skipped` 不计入有效写入。过期、重复、解析异常或数据库跳过会使三个数字不同。读取升级前的旧日志（不含 `parsed_messages`/`committed_messages`）时，自动回退按单梯条数展示并标注“旧日志”。
+消费取 `validation.input`，解析取 `split.parsed_messages`，写入取 `ignite_sink.processed_messages`（兼容不含该字段的日志时自动取 `committed_messages + skipped_messages`）；三项统一按 **Kafka 消息条数**统计（一条含多台电梯的 Kafka 消息只按 1 条计；因 `keyBy(EID)` 拆到不同子任务写入时，每台有效电梯按 `1/该消息有效电梯数` 精确折算，全部子任务合计即为处理完成的 Kafka 消息条数）。Ignite 写入按**事务处理完成的条数**计，包含库内判旧跳过的记录（事务失败或重试不计入）。过期、重复或解析异常会使三个数字不同。读取升级前的旧日志（不含 `parsed_messages`/`committed_messages`）时，自动回退按单梯条数展示并标注“旧日志”。
 
 持续刷新简洁输出：
 

@@ -40,6 +40,7 @@ public final class AsyncHeartbeatWriter implements AutoCloseable {
         diagnostics.gauge("last_commit_at_ms", lastCommitAtMs::get);
         diagnostics.gauge("writer_failed", () -> failure == null ? 0 : 1);
         diagnostics.addSixths("batch_messages", 0);
+        diagnostics.addSixths("processed_messages", 0);
         diagnostics.addSixths("committed_messages", 0);
         diagnostics.addSixths("skipped_messages", 0);
         worker = new Thread(this::run, "heartbeat-ignite-writer");
@@ -125,6 +126,7 @@ public final class AsyncHeartbeatWriter implements AutoCloseable {
                 completedBatches.incrementAndGet();
                 diagnostics.add("committed", accepted);
                 diagnostics.add("skipped", batch.size() - accepted);
+                diagnostics.addSixths("processed_messages", batchMessageSixths);
                 diagnostics.addSixths("committed_messages", result.acceptedMessageSixths);
                 diagnostics.addSixths("skipped_messages", Math.max(0, batchMessageSixths - result.acceptedMessageSixths));
                 diagnostics.add("batches", 1);

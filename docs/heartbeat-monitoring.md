@@ -142,7 +142,7 @@ commit_samples=240 commit_total_ms=7200.000 commit_avg_ms=30.000 commit_max_ms=1
 | `split` / `ordering` | since_read | 从读取校验时刻到当前阶段的时间差，可观察链路缓冲和shuffle等待 |
 | `ordering` | input_messages、accepted_messages、input、accepted、duplicate、older、expired、order、emit | 单梯新旧判断和状态访问（`*_messages` 按来源 Kafka 消息有效电梯占比折算）；order不含后续out.collect，emit可包含Sink阻塞 |
 | `ignite_sink` | snapshot_copy、enqueue、buffer_wait、queued、queue_capacity | 快照构造、入队调用、整体缓冲等待、当前队列占用 |
-| `ignite_sink` | batch_messages、committed_messages、skipped_messages、batch_records、batches、committed、skipped、batch_write | 每批输入、成功批次、接受与跳过（`*_messages` 按 Kafka 消息条数折算，`batch_records`/`committed`/`skipped` 为单梯记录数）、store.write总耗时 |
+| `ignite_sink` | batch_messages、processed_messages、committed_messages、skipped_messages、batch_records、batches、committed、skipped、batch_write | 每批输入、事务处理完成（含跳过）、实际落库与跳过（`*_messages` 按 Kafka 消息条数折算，`batch_records`/`committed`/`skipped` 为单梯记录数）、store.write总耗时 |
 | `ignite_sink` | transaction_start、latest_read、bulk_write、commit、history_resize | 事务开始、最新状态读取（含锁）、批量写入、提交、历史扩缩容分别计时 |
 | `ignite_sink` | connect、retries、client_failures、transaction_failures、retry_backoff | 初始连接/重连、重试、客户端/事务错误和重试退避时间 |
 | `ignite_sink` | created_age_before_write、created_age_after_batch | 开始写批次前、成功批次返回时输入心跳的年龄；包含数据库跳过的记录 |

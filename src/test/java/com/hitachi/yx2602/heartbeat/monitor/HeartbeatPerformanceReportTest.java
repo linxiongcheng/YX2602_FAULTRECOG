@@ -236,8 +236,23 @@ class HeartbeatPerformanceReportTest {
         assertTrue(full.contains("|分梯解析|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
         assertTrue(full.contains("|新旧判断|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
         assertTrue(full.contains("|Ignite写入|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
-        assertTrue(full.contains("附（按单梯条数参考）：分梯解析输出 30.000 条单梯/秒，Ignite有效写入 30.000 条单梯更新/秒。"), full);
+        assertTrue(full.contains("附（按单梯条数参考）：分梯解析输出 30.000 条单梯/秒，Ignite有效落库 30.000 条单梯更新/秒（不含数据库跳过）。"), full);
         assertTrue(full.contains("有效写入(Kafka消息/秒)"), full);
+    }
+
+    @Test void countsIgniteProcessedMessagesIncludingSkippedInBothDirectAndSynthesizedLogs() throws Exception {
+        String iso = "2026-11-13T10:00:30+08:00[Asia/Shanghai]";
+        // New log with explicit processed_messages (= committed_messages + skipped_messages = 180 + 120 = 300).
+        String withProcessed = perf(iso, "job", "ignite_sink", "0/1", 0,
+                "batch_records=300 committed=180 skipped=120 batch_messages=300 processed_messages=300 committed_messages=180 skipped_messages=120");
+        String report1 = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(withProcessed)), 60, false, NOW, true);
+        assertTrue(report1.contains("Ignite写入平均：10.000 条Kafka消息/秒（已采集 300 条，覆盖 30.000 秒，子任务 1/1）；最高：10.000 条Kafka消息/秒"), report1);
+
+        // Previous log without processed_messages synthesizes committed_messages + skipped_messages = 300.
+        String withoutProcessed = perf(iso, "job", "ignite_sink", "0/1", 0,
+                "batch_records=300 committed=180 skipped=120 batch_messages=300 committed_messages=180 skipped_messages=120");
+        String report2 = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(withoutProcessed)), 60, false, NOW, true);
+        assertTrue(report2.contains("Ignite写入平均：10.000 条Kafka消息/秒（已采集 300 条，覆盖 30.000 秒，子任务 1/1）；最高：10.000 条Kafka消息/秒"), report2);
     }
 
     @Test void peakStillReturnsMissingWhenStaggeredSubtaskIsAbsent() throws Exception {
