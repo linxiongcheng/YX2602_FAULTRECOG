@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import org.apache.ignite.Ignite;
 import org.apache.ignite.Ignition;
 import org.apache.ignite.cache.CacheAtomicityMode;
@@ -35,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Real Ignite 2.18.0 in-memory server, cold table creation and transactional thin clients. */
 @Timeout(90)
-class IgniteStoreTest {
+public class IgniteStoreTest {
     @TempDir static Path directory;
     private static Ignite server;
     private static IgniteConfig settings;
@@ -84,7 +86,7 @@ class IgniteStoreTest {
         }
     }
 
-    static ElevatorUpdate update(long id, long time, long flinkSequence) {
+    public static ElevatorUpdate update(long id, long time, long flinkSequence) {
         ElevatorUpdate u = new ElevatorUpdate();
         u.elevatorId = id; u.createdTimeMs = time; u.sendTimeMs = time; u.historySequence = flinkSequence;
         u.port = 3; u.sourceTopic = "heartbeat-test"; u.sourceOffset = time;

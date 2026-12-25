@@ -131,7 +131,16 @@ public final class HeartbeatSplitter {
                 result.errors.add(error(message, port, id, "INVALID_FIELD", e.field, e.getMessage(), nowMs));
             }
         }
+        int validCount = result.valid.size();
+        for (ElevatorUpdate update : result.valid) update.sourceElevatorCount = validCount;
         return result;
+    }
+
+    /** 将 1/sourceElevatorCount 精确折算为 1/6 的整数倍（1→6、2→3、3→2），避免跨子任务统计浮点误差。 */
+    public static int messageSixths(int sourceElevatorCount) {
+        if (sourceElevatorCount <= 1) return 6;
+        if (sourceElevatorCount == 2) return 3;
+        return 2;
     }
 
     /** 超过允许年龄才过期，恰好等于阈值仍有效；阈值由配置提供，默认 10 分钟。 */

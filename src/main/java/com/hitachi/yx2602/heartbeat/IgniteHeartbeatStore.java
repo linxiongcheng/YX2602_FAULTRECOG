@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import org.apache.ignite.Ignition;
 import org.apache.ignite.binary.BinaryObject;
 import org.apache.ignite.binary.BinaryObjectBuilder;
@@ -34,7 +36,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /** Ignite 存储实现：每个写入器独占客户端，事务在同一后台线程内开始、写入和提交。 */
-final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
+public final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
     private final IgniteConfig config;
     private final IgniteConfig.HistorySettings historySettings;
     private final HeartbeatDiagnostics diagnostics;
@@ -42,11 +44,11 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
     private IgniteClient client;
     private ClientCache<BinaryObject, BinaryObject> states;
 
-    IgniteHeartbeatStore(IgniteConfig config) {
+    public IgniteHeartbeatStore(IgniteConfig config) {
         this(config, HeartbeatDiagnostics.disabled());
     }
 
-    IgniteHeartbeatStore(IgniteConfig config, HeartbeatDiagnostics diagnostics) {
+    public IgniteHeartbeatStore(IgniteConfig config, HeartbeatDiagnostics diagnostics) {
         this(config, diagnostics, true);
     }
 
@@ -90,6 +92,10 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
     }
 
     @Override public int write(List<Row> input) throws Exception {
+        return writeBatch(input).acceptedRows;
+    }
+
+    @Override public AsyncHeartbeatWriter.WriteResult writeBatch(List<Row> input) throws Exception {
         // 稳定排序保留同梯数据的到达顺序，并让并发事务按相同电梯顺序加锁，降低死锁风险。
         // 作业恢复时旧连接可能尚未断开，因此即便每个电梯已 keyBy，也需要统一加锁顺序。
         List<Row> rows = new ArrayList<>(input);
@@ -112,8 +118,9 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
         }
     }
 
-    private int writeTransaction(List<Row> rows) {
+    private AsyncHeartbeatWriter.WriteResult writeTransaction(List<Row> rows) {
         int accepted = 0;
+        long acceptedMessageSixths = 0;
         // 一批只读取一次配置快照，配置刷新不会改变已开始事务的策略。
         IgniteConfig.HistoryPolicy requested = historySettings.current();
         diagnostics.add("transaction_attempts", 1);
@@ -148,6 +155,7 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
                 pending.put(key, value);
                 previous = value;
                 accepted++;
+                acceptedMessageSixths += row.sourceMessageSixths();
             }
             if (!pending.isEmpty()) {
                 long started = diagnostics.begin("bulk_write");
@@ -161,7 +169,7 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
             diagnostics.add("transaction_failures", 1);
             throw error;
         }
-        return accepted;
+        return new AsyncHeartbeatWriter.WriteResult(accepted, acceptedMessageSixths);
     }
 
     private ClientTransaction startTransaction() {
@@ -249,14 +257,14 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
     }
 
     /** 存储结构定义与启动校验：SQL 用于建表和查询，事务写入统一使用 Cache API。 */
-    static final class Schema {
-        static final String CACHE = "HB_STATE";
-        static final int LATEST_SLOT = -1;
-        static final String VALUE_TYPE = "HeartbeatStateRowV4", KEY_TYPE = "HeartbeatStateKeyV2";
-        static final String CREATED_DATE_INDEX = "IDX_HB_STATE_CREATEDDATE";
-        static final String EID_INDEX = "IDX_HB_STATE_EID", INT_ID_INDEX = "IDX_HB_STATE_INTID";
-        static final Map<String, Field> STATE_FIELDS;
-        static final Map<String, Class<?>> VALUE_FIELDS;
+    public static final class Schema {
+        public static final String CACHE = "HB_STATE";
+        public static final int LATEST_SLOT = -1;
+        public static final String VALUE_TYPE = "HeartbeatStateRowV4", KEY_TYPE = "HeartbeatStateKeyV2";
+        public static final String CREATED_DATE_INDEX = "IDX_HB_STATE_CREATEDDATE";
+        public static final String EID_INDEX = "IDX_HB_STATE_EID", INT_ID_INDEX = "IDX_HB_STATE_INTID";
+        public static final Map<String, Field> STATE_FIELDS;
+        public static final Map<String, Class<?>> VALUE_FIELDS;
 
         static {
             Map<String, Field> stateFields = new LinkedHashMap<>();
@@ -388,11 +396,12 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
     }
 
     /** 异步入队时生成不可变字段快照，隔离 Flink 对象复用对后台写入的影响。 */
-    static final class Row {
-        final long elevatorId;
-        final long createdTimeMs;
+    public static final class Row {
+        public final long elevatorId;
+        public final long createdTimeMs;
+        public final int sourceElevatorCount;
         final long bufferedAtNanos = System.nanoTime();
-        final Map<String, Object> values;
+        public final Map<String, Object> values;
 
         private Row(ElevatorUpdate update) {
             if (update.elevatorId <= 0 || update.createdTimeMs <= 0 || update.state == null) {
@@ -400,6 +409,7 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
             }
             elevatorId = update.elevatorId;
             createdTimeMs = update.createdTimeMs;
+            sourceElevatorCount = update.sourceElevatorCount > 0 ? update.sourceElevatorCount : 1;
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("PORT", update.port);
             fields.put("SENDTIME", update.sendTimeMs == null ? null : new java.sql.Timestamp(update.sendTimeMs));
@@ -426,6 +436,8 @@ final class IgniteHeartbeatStore implements AsyncHeartbeatWriter.Store {
             values = java.util.Collections.unmodifiableMap(fields);
         }
 
-        static Row copyOf(ElevatorUpdate update) { return new Row(update); }
+        public int sourceMessageSixths() { return HeartbeatSplitter.messageSixths(sourceElevatorCount); }
+
+        public static Row copyOf(ElevatorUpdate update) { return new Row(update); }
     }
 }

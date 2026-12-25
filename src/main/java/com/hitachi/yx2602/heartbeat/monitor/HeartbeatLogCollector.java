@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

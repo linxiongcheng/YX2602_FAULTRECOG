@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -116,21 +116,36 @@ public final class HeartbeatPerformanceReport {
                 .append("条较旧attempt记录，仅统计各子任务最后一次尝试；跨尝试总量未合并。\n\n");
         Stats read = stats(stages, "validation"), split = stats(stages, "split");
         Stats order = stats(stages, "ordering"), sink = stats(stages, "ignite_sink");
+        boolean splitHasMessages = split.records.isEmpty() || split.hasMetric("parsed_messages");
+        String splitCounter = splitHasMessages ? "parsed_messages" : "parsed";
+        String splitSimpleUnit = splitHasMessages ? "Kafka消息" : "单梯消息（旧日志）";
+        boolean orderHasMessages = order.records.isEmpty()
+                || (order.hasMetric("input_messages") && order.hasMetric("accepted_messages"));
+        boolean sinkHasMessages = sink.records.isEmpty() || sink.hasMetric("committed_messages");
+        String sinkInputCounter = (sink.records.isEmpty() || sink.hasMetric("batch_messages")) ? "batch_messages" : "batch_records";
+        String sinkCounter = sinkHasMessages ? "committed_messages" : "committed";
+        String sinkSimpleUnit = sinkHasMessages ? "Kafka消息" : "单梯更新（旧日志）";
         if (simple) {
-            simpleRow(out, "消费平均", "原始消息", read, "input", minutes);
-            simpleRow(out, "解析平均", "单梯消息", split, "parsed", minutes);
-            simpleRow(out, "Ignite写入平均", "单梯更新", sink, "committed", minutes);
+            simpleRow(out, "消费平均", "Kafka消息", read, "input", minutes);
+            simpleRow(out, "解析平均", splitSimpleUnit, split, splitCounter, minutes);
+            simpleRow(out, "Ignite写入平均", sinkSimpleUnit, sink, sinkCounter, minutes);
             return out.append("最高值取同一采样窗口全部子任务的合计速率；不是各子任务各自最高值相加，也不是单秒瞬时峰值。\n\n")
-                    .append("三个指标均合计已覆盖的全部Topic和子任务。原始消息可拆多梯并经过过滤，三个数字不要求相等。\n").toString();
+                    .append("三个指标均按Kafka消息条数统计并合计已覆盖的全部Topic和子任务（一条含多台电梯的Kafka消息按1条计，跨子任务写入按有效电梯占比折算合计）。因过期、重复、解析异常或数据库跳过，三个数字不要求相等。\n").toString();
         }
         out.append("## 吞吐与覆盖\n\n| 阶段 | 单位 | 输入/秒 | 输出/秒 | 摘要数 | 子任务覆盖 | 实际样本覆盖秒 |\n")
                 .append("| --- | --- | ---: | ---: | ---: | --- | ---: |\n");
-        stageRow(out, "Kafka读取/校验", "原始消息", read, "input", "accepted");
-        stageRow(out, "分梯解析", "输入原始消息，输出单梯", split, "input", "parsed");
-        stageRow(out, "新旧判断", "单梯消息", order, "input", "accepted");
-        stageRow(out, "Ignite写入", "单梯更新，非物理行数", sink, "batch_records", "committed");
+        stageRow(out, "Kafka读取/校验", "Kafka消息", read, "input", "accepted");
+        stageRow(out, "分梯解析", splitHasMessages ? "Kafka消息" : "输入Kafka消息，输出单梯（旧日志）", split, "input", splitCounter);
+        stageRow(out, "新旧判断", orderHasMessages ? "Kafka消息" : "单梯消息（旧日志）", order,
+                orderHasMessages ? "input_messages" : "input", orderHasMessages ? "accepted_messages" : "accepted");
+        stageRow(out, "Ignite写入", sinkHasMessages ? "Kafka消息" : "单梯更新（旧日志）", sink, sinkInputCounter, sinkCounter);
         out.append("\n速率为该阶段全部已覆盖子任务的计数之和÷实际样本时间跨度，不再除以并行度。")
                 .append("窗口可能跨越请求边界；缺失子任务或采样断档会低估全作业吞吐。\n\n");
+        if (splitHasMessages || sinkHasMessages) {
+            out.append("附（按单梯条数参考）：分梯解析输出 ").append(split.rate("parsed"))
+                    .append(" 条单梯/秒，Ignite有效写入 ").append(sink.rate("committed"))
+                    .append(" 条单梯更新/秒。\n\n");
+        }
         for (String name : new String[]{"validation", "split", "ordering", "ignite_sink"}) {
             Stats s = stats(stages, name);
             if (s.records.isEmpty() || s.coverage() < s.parallelism()) out.append("**覆盖不足：").append(name)
@@ -172,7 +187,9 @@ public final class HeartbeatPerformanceReport {
                 .append("，提交占 ").append(percent(sink.sum("commit_total_ms"), sink.sum("batch_write_total_ms")))
                 .append("。这些是客户端墙钟耗时，非CPU占用；不能与包含它们的批次总耗时重复相加。\n\n");
 
-        out.append("## 各路Sink\n\n| 子任务/attempt | 有效更新/秒 | 最新队列/容量 | 队列均值 | 满队列快照/总数 | 批次均值ms | 写调用占采样时间 | 最新writer_failed | 最新进行中写批次ms | 最后摘要时间 |\n")
+        out.append("## 各路Sink\n\n| 子任务/attempt | ")
+                .append(sinkHasMessages ? "有效写入(Kafka消息/秒)" : "有效更新(单梯/秒)")
+                .append(" | 最新队列/容量 | 队列均值 | 满队列快照/总数 | 批次均值ms | 写调用占采样时间 | 最新writer_failed | 最新进行中写批次ms | 最后摘要时间 |\n")
                 .append("| --- | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | --- |\n");
         Map<Integer, List<Sample>> tasks = new TreeMap<>();
         for (Sample sample : sink.records) tasks.computeIfAbsent(sample.task, ignored -> new ArrayList<>()).add(sample);
@@ -182,7 +199,7 @@ public final class HeartbeatPerformanceReport {
                     && r.value("queued") >= r.value("queue_capacity")).count();
             long gaugeSamples = s.records.stream().filter(r -> r.values.containsKey("queued")).count();
             out.append('|').append(entry.getKey()).append('/').append(last.parallelism).append(" attempt=").append(last.attempt)
-                    .append('|').append(s.rate("committed")).append('|').append(number(last, "queued")).append('/')
+                    .append('|').append(s.rate(sinkCounter)).append('|').append(number(last, "queued")).append('/')
                     .append(number(last, "queue_capacity")).append('|').append(ratio(s.sum("queued"), gaugeSamples))
                     .append('|').append(full).append('/').append(gaugeSamples).append('|').append(s.average("batch_write"))
                     .append('|').append(percent(s.sum("batch_write_total_ms"), s.sum("window_ms")))
@@ -341,6 +358,7 @@ public final class HeartbeatPerformanceReport {
     private static final class Stats {
         final List<Sample> records;
         Stats(List<Sample> records) { this.records = records; }
+        boolean hasMetric(String key) { return records.stream().anyMatch(r -> r.values.containsKey(key)); }
         double sum(String key) { return records.stream().mapToDouble(r -> r.value(key)).sum(); }
         double max(String key) { return records.stream().mapToDouble(r -> r.value(key)).max().orElse(0); }
         double seconds() {

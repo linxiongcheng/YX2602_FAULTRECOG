@@ -17,7 +17,7 @@ if [[ -r "$pid_file" ]]; then
   read -r collector_pid < "$pid_file" || true
   if [[ "${collector_pid:-}" =~ ^[0-9]+$ ]] && kill -0 "$collector_pid" 2>/dev/null; then
     collector_args=$(tr '\0' ' ' < "/proc/$collector_pid/cmdline" 2>/dev/null || true)
-    if [[ "$collector_args" == *com.hitachi.yx2602.heartbeat.HeartbeatLogCollector* && "$collector_args" == *"$application_id"* ]]; then
+    if [[ "$collector_args" == *HeartbeatLogCollector* && "$collector_args" == *"$application_id"* ]]; then
       printf 'Collector already running: PID=%s\n' "$collector_pid"
       exit 0
     fi
@@ -35,7 +35,7 @@ nohup /opt/java11/bin/java -Xms32m -Xmx128m -Dfile.encoding=UTF-8 \
   "-Dheartbeat.collector.status.max.bytes=${HEARTBEAT_COLLECTOR_MAX_BYTES:-10485760}" \
   "-Dheartbeat.collector.retention.days=${HEARTBEAT_LOG_RETENTION_DAYS:-7}" \
   -cp /home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar \
-  com.hitachi.yx2602.heartbeat.HeartbeatLogCollector \
+  com.hitachi.yx2602.heartbeat.monitor.HeartbeatLogCollector \
   --rest-url "$rest_url" --application-id "$application_id" --output-dir "$log_dir" \
   > "$bootstrap_log" 2>&1 < /dev/null &
 collector_pid=$!

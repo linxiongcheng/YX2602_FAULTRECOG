@@ -9,5 +9,5 @@ fi
 exec /opt/java11/bin/java -Xms16m -Xmx64m \
   "-Dheartbeat.collector.retention.days=${HEARTBEAT_LOG_RETENTION_DAYS:-7}" \
   -cp /home/xiong/projects/YX2602_FAULTRECOG/target/heartbeat-reader-0.1.0.jar \
-  com.hitachi.yx2602.heartbeat.HeartbeatLogCollector \
+  com.hitachi.yx2602.heartbeat.monitor.HeartbeatLogCollector \
   --cleanup-logs --output-dir /home/xiong/projects/YX2602_FAULTRECOG/logs

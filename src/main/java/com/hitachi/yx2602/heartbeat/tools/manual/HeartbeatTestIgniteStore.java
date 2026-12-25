@@ -1,4 +1,7 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.tools.manual;
+
+import com.hitachi.yx2602.heartbeat.*;
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
 
 import org.apache.ignite.Ignition;
 import org.apache.ignite.binary.BinaryObject;
@@ -133,11 +136,16 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
     }
 
     @Override public int write(List<IgniteHeartbeatStore.Row> input) {
+        return writeBatch(input).acceptedRows;
+    }
+
+    @Override public AsyncHeartbeatWriter.WriteResult writeBatch(List<IgniteHeartbeatStore.Row> input) {
         requireOwner();
         if (rows == null) { validate(); rows = client.<BinaryObject, BinaryObject>cache(TABLE).withKeepBinary(); }
         List<IgniteHeartbeatStore.Row> batch = new ArrayList<>(input);
         batch.sort(Comparator.comparingLong(row -> row.elevatorId));
         int accepted = 0;
+        long acceptedMessageSixths = 0;
         try (ClientTransaction tx = client.transactions().txStart(TransactionConcurrency.PESSIMISTIC,
                 TransactionIsolation.REPEATABLE_READ, config.transactionTimeoutMs)) {
             Map<BinaryObject, BinaryObject> writes = new LinkedHashMap<>();
@@ -158,6 +166,7 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
                 writes.put(key(row.elevatorId, (int) ((sequence - 1) % HeartbeatTestTool.PER_ELEVATOR)), value);
                 latest.put(row.elevatorId, value);
                 accepted++;
+                acceptedMessageSixths += row.sourceMessageSixths();
             }
             if (!writes.isEmpty()) {
                 long started = diagnostics.begin("bulk_write");
@@ -168,7 +177,7 @@ final class HeartbeatTestIgniteStore implements AsyncHeartbeatWriter.Store {
             try { tx.commit(); }
             finally { diagnostics.end("commit", started); }
         }
-        return accepted;
+        return new AsyncHeartbeatWriter.WriteResult(accepted, acceptedMessageSixths);
     }
 
     private BinaryObject key(long id, int slot) {

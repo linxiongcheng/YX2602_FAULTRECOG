@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,7 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** 有界队列异步批量写库，通过先进先出的屏障确保数据库提交完成后才确认 Flink 检查点。 */
-final class AsyncHeartbeatWriter implements AutoCloseable {
+public final class AsyncHeartbeatWriter implements AutoCloseable {
     private final IgniteConfig config;
     private final Store store;
     private final ArrayBlockingQueue<Object> queue;
@@ -22,11 +24,11 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
     final AtomicLong lastBatchSize = new AtomicLong(), lastBatchDurationMs = new AtomicLong();
     final AtomicLong lastCommitAtMs = new AtomicLong();
 
-    AsyncHeartbeatWriter(IgniteConfig config, Store store) {
+    public AsyncHeartbeatWriter(IgniteConfig config, Store store) {
         this(config, store, HeartbeatDiagnostics.disabled());
     }
 
-    AsyncHeartbeatWriter(IgniteConfig config, Store store, HeartbeatDiagnostics diagnostics) {
+    public AsyncHeartbeatWriter(IgniteConfig config, Store store, HeartbeatDiagnostics diagnostics) {
         this.config = config;
         this.store = store;
         this.diagnostics = diagnostics;
@@ -37,12 +39,15 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
         diagnostics.gauge("skipped_total", skipped::get);
         diagnostics.gauge("last_commit_at_ms", lastCommitAtMs::get);
         diagnostics.gauge("writer_failed", () -> failure == null ? 0 : 1);
+        diagnostics.addSixths("batch_messages", 0);
+        diagnostics.addSixths("committed_messages", 0);
+        diagnostics.addSixths("skipped_messages", 0);
         worker = new Thread(this::run, "heartbeat-ignite-writer");
         worker.setDaemon(true);
         worker.start();
     }
 
-    void submit(ElevatorUpdate update) throws Exception {
+    public void submit(ElevatorUpdate update) throws Exception {
         // 入队前复制字段，避免 Flink 复用或后续修改原对象影响后台线程写入。
         long copied = diagnostics.begin("snapshot_copy");
         IgniteHeartbeatStore.Row row;
@@ -53,7 +58,7 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
         finally { diagnostics.end("enqueue", started); }
     }
 
-    void flush() throws Exception {
+    public void flush() throws Exception {
         long deadline = deadline();
         // 屏障与数据共用队列；后台线程只有提交完屏障之前的数据，才解除等待。
         CountDownLatch barrier = new CountDownLatch(1);
@@ -96,16 +101,20 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
                 if (stopped) break;
                 // write 返回代表事务已提交；若失败则由 failure 传回 Flink，不能提前确认屏障。
                 long started = System.nanoTime();
+                long batchMessageSixths = 0;
+                for (IgniteHeartbeatStore.Row row : batch) batchMessageSixths += row.sourceMessageSixths();
                 diagnostics.add("batch_records", batch.size());
+                diagnostics.addSixths("batch_messages", batchMessageSixths);
                 long now = System.currentTimeMillis();
                 if (diagnostics.enabled()) for (IgniteHeartbeatStore.Row row : batch) {
                     diagnostics.sampleMs("buffer_wait", TimeUnit.NANOSECONDS.toMillis(started - row.bufferedAtNanos));
                     diagnostics.sampleMs("created_age_before_write", now - row.createdTimeMs);
                 }
                 long measured = diagnostics.begin("batch_write");
-                int accepted;
-                try { accepted = store.write(batch); }
+                WriteResult result;
+                try { result = store.writeBatch(batch); }
                 finally { diagnostics.end("batch_write", measured); }
+                int accepted = result.acceptedRows;
                 long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 committed.addAndGet(accepted);
                 skipped.addAndGet(batch.size() - accepted);
@@ -116,6 +125,8 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
                 completedBatches.incrementAndGet();
                 diagnostics.add("committed", accepted);
                 diagnostics.add("skipped", batch.size() - accepted);
+                diagnostics.addSixths("committed_messages", result.acceptedMessageSixths);
+                diagnostics.addSixths("skipped_messages", Math.max(0, batchMessageSixths - result.acceptedMessageSixths));
                 diagnostics.add("batches", 1);
                 now = System.currentTimeMillis();
                 if (diagnostics.enabled()) for (IgniteHeartbeatStore.Row row : batch) {
@@ -152,9 +163,27 @@ final class AsyncHeartbeatWriter implements AutoCloseable {
         queue.clear();
     }
 
+    public static final class WriteResult {
+        public final int acceptedRows;
+        public final long acceptedMessageSixths;
+
+        public WriteResult(int acceptedRows, long acceptedMessageSixths) {
+            this.acceptedRows = acceptedRows;
+            this.acceptedMessageSixths = acceptedMessageSixths;
+        }
+    }
+
     /** 一批数据必须等数据库事务提交后才能返回成功，返回值为实际接受的记录数。 */
-    interface Store extends AutoCloseable {
+    public interface Store extends AutoCloseable {
         int write(List<IgniteHeartbeatStore.Row> rows) throws Exception;
+        default WriteResult writeBatch(List<IgniteHeartbeatStore.Row> rows) throws Exception {
+            int accepted = write(rows);
+            long totalSixths = 0;
+            for (IgniteHeartbeatStore.Row row : rows) totalSixths += row.sourceMessageSixths();
+            if (accepted <= 0 || rows.isEmpty()) return new WriteResult(Math.max(0, accepted), 0);
+            if (accepted >= rows.size()) return new WriteResult(accepted, totalSixths);
+            return new WriteResult(accepted, Math.round(totalSixths * (double) accepted / rows.size()));
+        }
         @Override void close();
     }
 }

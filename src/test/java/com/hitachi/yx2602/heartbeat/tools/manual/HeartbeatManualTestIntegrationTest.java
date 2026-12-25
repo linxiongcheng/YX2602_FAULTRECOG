@@ -1,4 +1,6 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.tools.manual;
+
+import com.hitachi.yx2602.heartbeat.*;
 
 import org.apache.ignite.Ignite;
 import org.apache.ignite.Ignition;

@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.tools.manual;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

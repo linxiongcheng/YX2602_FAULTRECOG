@@ -1,4 +1,7 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.tools.manual;
+
+import com.hitachi.yx2602.heartbeat.*;
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
 
 import org.apache.flink.api.common.restartstrategy.RestartStrategies;
 import org.apache.flink.configuration.Configuration;

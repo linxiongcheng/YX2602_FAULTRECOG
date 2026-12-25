@@ -158,7 +158,7 @@ printf 'Job: %s | AppID: %s | Files: %d (%s ~ %s) | Heap: -Xmx%s\n' \
 
 exec "$java_bin" -Xms128m "-Xmx${xmx}" -Dfile.encoding=UTF-8 \
   -cp "$jar_path" \
-  com.hitachi.yx2602.heartbeat.HeartbeatPerformanceReport \
+  com.hitachi.yx2602.heartbeat.monitor.HeartbeatPerformanceReport \
   "${input_args[@]}" \
   --minutes "$minutes" \
   --output "$output_path" \

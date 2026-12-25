@@ -1,4 +1,6 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
+
+import com.hitachi.yx2602.heartbeat.*;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;

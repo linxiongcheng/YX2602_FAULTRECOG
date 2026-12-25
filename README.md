@@ -62,7 +62,7 @@ Kafka 原始心跳（bytes，保留来源坐标）
 
 ## 工程结构
 
-生产代码共18个Java文件。阅读主流程时，依次查看 `HeartbeatReaderJob → HeartbeatReader → HeartbeatParser → IgniteHeartbeatSink`。各模块内部辅助逻辑放在所属文件中，跨模块使用的数据模型保持独立。
+源码共 26 个 Java 文件：核心生产主链路 16 个类留在根包，监控/报告 4 个类归入 `monitor/`，手动测试与 1 亿条压测工具 6 个类归入 `tools/`。阅读主流程时，依次查看 `HeartbeatReaderJob → HeartbeatReader → HeartbeatParser → IgniteHeartbeatSink`。各模块内部辅助逻辑放在所属文件中，跨模块使用的数据模型保持独立。
 
 ```text
 src/main/java/com/hitachi/yx2602/heartbeat/
@@ -77,18 +77,37 @@ src/main/java/com/hitachi/yx2602/heartbeat/
   IgniteHeartbeatSink.java      Flink写入算子、检查点与正常结束刷新
   AsyncHeartbeatWriter.java     有界异步队列、批处理、提交屏障及内部存储接口
   IgniteHeartbeatStore.java     表结构校验、不可变写入快照、最新/历史事务与重试
-  HeartbeatDiagnostics.java     独立定时摘要、阶段计时、吞吐与积压定位日志
-  HeartbeatLogCollector.java    提交节点通过Flink REST汇总容器监控日志
   RawHeartbeat.java             Kafka原始字节和来源坐标
   HeartbeatMessage.java         校验后未分梯的心跳
   ElevatorState.java            可空业务字段
   ElevatorUpdate.java           单梯状态、时间、序号和来源信息
   CreatedVersion.java           Flink保存的每梯业务时间和历史序号
+  monitor/
+    HeartbeatDiagnostics.java       独立定时摘要、阶段计时、吞吐与积压定位日志
+    HeartbeatLogCollector.java      提交节点通过Flink REST汇总容器监控日志
+    HeartbeatLogFiles.java          监控与采集器日志按大小/日期滚动及7天清理
+    HeartbeatPerformanceReport.java 按Kafka消息条数统计消费、解析与Ignite写入吞吐报告
+  tools/manual/
+    HeartbeatTestTool.java          实时采样、测试表时间推进与锁管理
+    HeartbeatFileTestJob.java       一次性文件导入隔离测试表 PUBLIC.HB_STATE_TEST
+    HeartbeatTestIgniteStore.java   测试表 HB_STATE_TEST 专用存储与互斥锁
+  tools/perf/
+    HeartbeatPerfDataGenerator.java 多线程向测试Topic灌入模拟压测心跳（默认1亿条）
+    HeartbeatPerfTopicCopier.java   无消费组只读拷贝真实Topic数据到测试Topic（默认1000万条）
+    HeartbeatPerfTestJob.java       无Checkpoint有界/无界压测作业（earliest->latest）
+    HeartbeatPerfIgniteStore.java   专用压测表 PUBLIC.HB_STATE_PERF_TEST 隔离存储
 sql/ignite2-heartbeat.sql        内存表DDL，打入JAR供缺表时执行，也可手工建表
-config/reader.example.properties
-bin/watch-history-config.sh     提交节点配置同步入口；共享策略文件由程序自动生成
-bin/start-heartbeat.sh          使用固定集群路径提交YARN Application正式任务
-src/test/java/                  字段、时间、状态恢复、事务、背压、真实Flink/Ignite及打包测试
+config/reader.example.properties 生产配置模板
+config/perf-test.properties      1亿条压测独立配置（heartbeat3_test / heartbeat3-perf-test）
+bin/watch-history-config.sh      提交节点配置同步入口；共享策略文件由程序自动生成
+bin/start-heartbeat.sh           使用固定集群路径提交YARN Application正式任务
+bin/collect-heartbeat-logs.sh    提交节点监控日志采集入口
+bin/cleanup-heartbeat-logs.sh    手动清理7天前项目监控日志
+bin/report-heartbeat-performance.sh 消费、解析、写入吞吐统计入口
+bin/report-heartbeat-24h.sh      按YARN作业名自动汇总昨天和今天分段并出24小时报告
+bin/heartbeat-test.sh            手动采样、文件导入、时间推进及一键 run-all 脚本
+bin/heartbeat-perf-test.sh       1亿条压测造数、压测作业启动与报告查看脚本（见 docs/heartbeat-perf-test.md）
+src/test/java/                   与 src/main 镜像归类的单元测试与打包集成测试
 ```
 
 `HeartbeatReader` 内的 `Deserializer` 和 `ValidationFunction` 负责Flink接入；`HeartbeatParser` 内的 `SplitFunction` 和 `OrderingFunction` 负责流式处理。`IgniteHeartbeatStore` 内的 `Schema`、`Row` 分别管理表结构和写入快照。`AsyncHeartbeatWriter.Store` 是异步写入器内部的存储接口，测试通过它模拟阻塞和失败。

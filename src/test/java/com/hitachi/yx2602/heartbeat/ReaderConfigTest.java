@@ -8,8 +8,8 @@ import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class ReaderConfigTest {
-    static Properties properties() {
+public class ReaderConfigTest {
+    public static Properties properties() {
         Properties p = new Properties();
         p.setProperty("kafka.bootstrap.servers", "localhost:9092");
         p.setProperty("kafka.input.topic", "heartbeat-test");

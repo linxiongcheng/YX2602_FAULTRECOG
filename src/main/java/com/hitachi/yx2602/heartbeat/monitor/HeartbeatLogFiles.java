@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;

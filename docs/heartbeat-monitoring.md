@@ -18,10 +18,10 @@ monitor.log.interval.ms=30000
 
 不填写时默认30000毫秒，每个阶段、每个子任务约30秒一条摘要；0关闭性能摘要及本模块的检查点事件日志，允许范围为0或1000～3600000。配置在启动时读取，修改需重新提交，不属于历史条数热更新。建议先使用30秒；短时间定位时可调为10秒。
 
-输出同时写入容器独立监控文件和SLF4J INFO，logger为 `com.hitachi.yx2602.heartbeat.HeartbeatDiagnostics`。汇总文件不受SLF4J根日志级别影响；若还需在普通TaskManager日志中查看，而根日志级别为WARN/ERROR，请在实际使用的Log4j2配置中为该logger单独开启INFO：
+输出同时写入容器独立监控文件和SLF4J INFO，logger为 `com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics`。汇总文件不受SLF4J根日志级别影响；若还需在普通TaskManager日志中查看，而根日志级别为WARN/ERROR，请在实际使用的Log4j2配置中为该logger单独开启INFO：
 
 ```properties
-logger.heartbeatPerf.name = com.hitachi.yx2602.heartbeat.HeartbeatDiagnostics
+logger.heartbeatPerf.name = com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics
 logger.heartbeatPerf.level = INFO
 ```
 
@@ -138,16 +138,16 @@ commit_samples=240 commit_total_ms=7200.000 commit_avg_ms=30.000 commit_max_ms=1
 | --- | --- | --- |
 | `validation` | input、accepted、rejected、validate、emit | 原始Kafka消息速率；JSON/时间校验计算和向下游输出耗时分开 |
 | `validation` | kafka_age、created_age、observed_offset_p0/p1/... | 观察Kafka时间戳/CreatedDate到校验阶段的年龄，及各分区最后观察到的原始offset |
-| `split` | input、parsed、rejected、expired、empty_ports、absent_ports、split、emit | 分梯解析、错误/过期过滤、空端口统计；split只计解析计算，emit计输出等待 |
+| `split` | input、parsed_messages、parsed、rejected、expired、empty_ports、absent_ports、split、emit | 分梯解析（`parsed_messages` 为按 Kafka 消息计的有效解析条数，`parsed` 为拆出的单梯条数）、错误/过期过滤、空端口统计；split只计解析计算，emit计输出等待 |
 | `split` / `ordering` | since_read | 从读取校验时刻到当前阶段的时间差，可观察链路缓冲和shuffle等待 |
-| `ordering` | input、accepted、duplicate、older、expired、order、emit | 单梯新旧判断和状态访问；order不含后续out.collect，emit可包含Sink阻塞 |
+| `ordering` | input_messages、accepted_messages、input、accepted、duplicate、older、expired、order、emit | 单梯新旧判断和状态访问（`*_messages` 按来源 Kafka 消息有效电梯占比折算）；order不含后续out.collect，emit可包含Sink阻塞 |
 | `ignite_sink` | snapshot_copy、enqueue、buffer_wait、queued、queue_capacity | 快照构造、入队调用、整体缓冲等待、当前队列占用 |
-| `ignite_sink` | batch_records、batches、committed、skipped、batch_write | 每批输入、成功批次、接受与跳过、store.write总耗时 |
+| `ignite_sink` | batch_messages、committed_messages、skipped_messages、batch_records、batches、committed、skipped、batch_write | 每批输入、成功批次、接受与跳过（`*_messages` 按 Kafka 消息条数折算，`batch_records`/`committed`/`skipped` 为单梯记录数）、store.write总耗时 |
 | `ignite_sink` | transaction_start、latest_read、bulk_write、commit、history_resize | 事务开始、最新状态读取（含锁）、批量写入、提交、历史扩缩容分别计时 |
 | `ignite_sink` | connect、retries、client_failures、transaction_failures、retry_backoff | 初始连接/重连、重试、客户端/事务错误和重试退避时间 |
 | `ignite_sink` | created_age_before_write、created_age_after_batch | 开始写批次前、成功批次返回时输入心跳的年龄；包含数据库跳过的记录 |
 
-读取/校验、split的input单位是原始Kafka心跳；parsed及ordering、sink的数量单位是单梯心跳。一条原始消息可拆为最多三台梯，部分还会被过滤，不能把各阶段计数简单一比一比较。
+读取/校验、split 的 `input` 及各阶段 `*_messages`（`parsed_messages`、`input_messages`、`accepted_messages`、`batch_messages`、`committed_messages`、`skipped_messages`）单位是 **Kafka 原始消息**；`parsed`、`ordering.input/accepted`、`ignite_sink.batch_records/committed/skipped` 单位是单梯心跳。一条原始消息可拆为最多三台梯，部分还会因过期、重复或解析异常被过滤，不能把各阶段计数简单一比一比较。
 
 `buffer_wait` 从建立入队快照开始，直到该记录所在批次准备调用store.write，包含快照构造、入队阻塞、队列和凑批等待；`enqueue`单独测量入队调用。`batch_write`包含store.write内部排序、事务、重试及重连，不包含前面的排队/凑批。`history_resize`可能包含额外的getAll/removeAll/putAll。客户端调用耗时包含网络往返、服务端处理和可能的锁等待，不能直接等同于磁盘耗时。
 

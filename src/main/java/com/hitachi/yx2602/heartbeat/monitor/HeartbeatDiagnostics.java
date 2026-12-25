@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
 
 import org.apache.flink.api.common.functions.RuntimeContext;
 import org.slf4j.Logger;
@@ -18,20 +18,21 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /** 周期摘要独立于处理线程输出；计时不包含日志输出，统计不参与业务状态和检查点。 */
-final class HeartbeatDiagnostics implements AutoCloseable {
+public final class HeartbeatDiagnostics implements AutoCloseable {
     private static final HeartbeatDiagnostics DISABLED = new HeartbeatDiagnostics("disabled", "", 0);
     private final String stage, identity;
     private final long intervalMs;
     private final LongSupplier clock;
     private final Consumer<String> output;
     private final Map<String, LongAdder> counts = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> sixthCounts = new ConcurrentHashMap<>();
     private final Map<String, Timing> timings = new ConcurrentHashMap<>();
     private final Map<String, LongSupplier> gauges = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> offsets = new ConcurrentHashMap<>();
     private ScheduledExecutorService scheduler;
     private long previousSnapshot;
 
-    static long interval(Properties properties) {
+    public static long interval(Properties properties) {
         long value;
         try { value = Long.parseLong(properties.getProperty("monitor.log.interval.ms", "30000").trim()); }
         catch (NumberFormatException error) { throw new IllegalArgumentException("monitor.log.interval.ms必须为整数"); }
@@ -41,10 +42,10 @@ final class HeartbeatDiagnostics implements AutoCloseable {
         return value;
     }
 
-    static HeartbeatDiagnostics disabled() { return DISABLED; }
-    boolean enabled() { return intervalMs != 0; }
+    public static HeartbeatDiagnostics disabled() { return DISABLED; }
+    public boolean enabled() { return intervalMs != 0; }
 
-    static HeartbeatDiagnostics forTask(String stage, RuntimeContext context, long intervalMs) {
+    public static HeartbeatDiagnostics forTask(String stage, RuntimeContext context, long intervalMs) {
         return new HeartbeatDiagnostics(stage,
                 "job=" + context.getJobInfo().getJobId()
                         + " subtask=" + context.getTaskInfo().getIndexOfThisSubtask()
@@ -52,19 +53,19 @@ final class HeartbeatDiagnostics implements AutoCloseable {
                         + " attempt=" + context.getTaskInfo().getAttemptNumber(), intervalMs);
     }
 
-    HeartbeatDiagnostics(String stage, String identity, long intervalMs) {
+    public HeartbeatDiagnostics(String stage, String identity, long intervalMs) {
         this(stage, identity, intervalMs, System::nanoTime, message -> {
             ContainerFile.write(message);
             Logging.LOG.info("{}", message);
         });
     }
 
-    HeartbeatDiagnostics(String stage, String identity, long intervalMs, LongSupplier clock, Consumer<String> output) {
+    public HeartbeatDiagnostics(String stage, String identity, long intervalMs, LongSupplier clock, Consumer<String> output) {
         this.stage = stage; this.identity = identity; this.intervalMs = intervalMs;
         this.clock = clock; this.output = output; previousSnapshot = clock.getAsLong();
     }
 
-    synchronized void start() {
+    public synchronized void start() {
         if (intervalMs == 0 || scheduler != null) return;
         scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "heartbeat-monitor-" + stage);
@@ -74,36 +75,40 @@ final class HeartbeatDiagnostics implements AutoCloseable {
         scheduler.scheduleWithFixedDelay(this::report, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
     }
 
-    void add(String name, long amount) {
+    public void add(String name, long amount) {
         if (intervalMs != 0) counts.computeIfAbsent(name, key -> new LongAdder()).add(amount);
     }
 
-    long begin(String name) {
+    public void addSixths(String name, long sixths) {
+        if (intervalMs != 0) sixthCounts.computeIfAbsent(name, key -> new LongAdder()).add(sixths);
+    }
+
+    public long begin(String name) {
         if (intervalMs == 0) return 0;
         long now = clock.getAsLong();
         timings.computeIfAbsent(name, key -> new Timing()).activeSince = now;
         return now;
     }
 
-    void end(String name, long started) {
+    public void end(String name, long started) {
         if (intervalMs == 0) return;
         Timing timing = timings.get(name);
         timing.record(Math.max(0, clock.getAsLong() - started));
         timing.activeSince = Long.MIN_VALUE;
     }
 
-    void sampleMs(String name, long value) {
+    public void sampleMs(String name, long value) {
         if (intervalMs != 0) timings.computeIfAbsent(name, key -> new Timing())
                 .record(TimeUnit.MILLISECONDS.toNanos(Math.max(0, value)));
     }
 
-    void gauge(String name, LongSupplier value) { if (intervalMs != 0) gauges.put(name, value); }
+    public void gauge(String name, LongSupplier value) { if (intervalMs != 0) gauges.put(name, value); }
 
-    void observedOffset(int partition, long offset) {
+    public void observedOffset(int partition, long offset) {
         observedOffsetKey("observed_offset_p" + partition, offset);
     }
 
-    void observedOffset(String topic, int partition, long offset) {
+    public void observedOffset(String topic, int partition, long offset) {
         observedOffsetKey("observed_offset_" + topic + "_p" + partition, offset);
     }
 
@@ -111,13 +116,13 @@ final class HeartbeatDiagnostics implements AutoCloseable {
         if (intervalMs != 0) offsets.computeIfAbsent(key, ignored -> new AtomicLong()).set(offset);
     }
 
-    void checkpoint(String event, long checkpointId) {
+    public void checkpoint(String event, long checkpointId) {
         if (intervalMs != 0) safeOutput("[HEARTBEAT-CHECKPOINT] stage=" + stage + " " + identity
                 + " event=" + event + " checkpoint_id=" + checkpointId);
     }
 
     /** Window counters are approximate under concurrent updates; cumulative business metrics remain separate. */
-    synchronized String snapshot() {
+    public synchronized String snapshot() {
         long now = clock.getAsLong();
         long elapsed = Math.max(1, now - previousSnapshot);
         previousSnapshot = now;
@@ -127,6 +132,15 @@ final class HeartbeatDiagnostics implements AutoCloseable {
             long delta = counter.sumThenReset();
             line.append(' ').append(name).append('=').append(delta)
                     .append(' ').append(name).append("_per_s=").append(decimal(delta * 1e9 / elapsed));
+        });
+        new TreeMap<>(sixthCounts).forEach((name, counter) -> {
+            long deltaSixths = counter.sumThenReset();
+            double value = deltaSixths / 6.0;
+            String formatted = deltaSixths % 6 == 0
+                    ? Long.toString(deltaSixths / 6)
+                    : String.format(Locale.ROOT, "%.6f", value);
+            line.append(' ').append(name).append('=').append(formatted)
+                    .append(' ').append(name).append("_per_s=").append(decimal(value * 1e9 / elapsed));
         });
         new TreeMap<>(timings).forEach((name, timing) -> {
             long samples = timing.samples.sumThenReset(), nanos = timing.nanos.sumThenReset();

@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.restartstrategy.RestartStrategies;
@@ -88,7 +90,7 @@ public final class HeartbeatReader {
         return valid;
     }
 
-    static void attachErrorSink(DataStream<String> errors, ReaderConfig config, String name, String uid) {
+    public static void attachErrorSink(DataStream<String> errors, ReaderConfig config, String name, String uid) {
         KafkaSink<String> errorSink = KafkaSink.<String>builder()
                 .setBootstrapServers(config.bootstrapServers)
                 .setKafkaProducerConfig(config.producerProperties())
@@ -142,7 +144,7 @@ public final class HeartbeatReader {
     }
 
     /** 保留原始字节和 Kafka 来源信息，非法编码也能进入异常 Topic 供排查。 */
-    static final class Deserializer implements KafkaRecordDeserializationSchema<RawHeartbeat> {
+    public static final class Deserializer implements KafkaRecordDeserializationSchema<RawHeartbeat> {
         private static final long serialVersionUID = 1L;
 
         @Override
@@ -158,7 +160,7 @@ public final class HeartbeatReader {
     }
 
     /** 在 Flink 算子中执行整条消息校验，并按错误原因计数和输出到侧流。 */
-    static final class ValidationFunction extends ProcessFunction<RawHeartbeat, HeartbeatMessage> {
+    public static final class ValidationFunction extends ProcessFunction<RawHeartbeat, HeartbeatMessage> {
         private static final long serialVersionUID = 1L;
         public static final OutputTag<String> ERRORS = new OutputTag<String>("heartbeat-errors-v1") { };
         private final long futureSkewMs;

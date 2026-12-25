@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatLogCollector;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;

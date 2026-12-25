@@ -50,7 +50,7 @@ Java入口参数对应 `heartbeat.collector.monitor.max.bytes`、`heartbeat.coll
 1. 记录现有采集器的应用ID、REST地址和PID：
 
    ```bash
-   ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatLogCollector'
+   ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.monitor.HeartbeatLogCollector'
    ```
 
 2. 用 `kill 实际采集器PID` 停止需要更新的采集器，确认进程退出；保留日志、去重及锁文件。不要停止Flink/YARN任务。

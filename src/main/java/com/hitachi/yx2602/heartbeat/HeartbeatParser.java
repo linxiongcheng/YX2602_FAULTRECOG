@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
@@ -45,7 +47,7 @@ public final class HeartbeatParser {
     }
 
     /** 过期心跳在解析业务字段前丢弃并计数；端口字段异常通过侧流送往异常 Topic。 */
-    static final class SplitFunction extends ProcessFunction<HeartbeatMessage, ElevatorUpdate> {
+    public static final class SplitFunction extends ProcessFunction<HeartbeatMessage, ElevatorUpdate> {
         private static final long serialVersionUID = 1L;
         public static final OutputTag<String> ERRORS = new OutputTag<String>("heartbeat-parse-errors-v1") { };
         private final long maxAgeMs;
@@ -63,6 +65,7 @@ public final class HeartbeatParser {
         public void open(OpenContext context) {
             splitter = new HeartbeatSplitter();
             diagnostics = HeartbeatDiagnostics.forTask("split", getRuntimeContext(), monitorIntervalMs);
+            diagnostics.add("parsed_messages", 0);
             diagnostics.start();
             MetricGroup metrics = getRuntimeContext().getMetricGroup().addGroup("heartbeat_parser");
             expired = metrics.counter("expired_heartbeats");
@@ -89,6 +92,7 @@ public final class HeartbeatParser {
             emptyPorts.inc(result.emptyPorts);
             absentPorts.inc(result.absentPorts);
             diagnostics.add("parsed", result.valid.size());
+            if (!result.valid.isEmpty()) diagnostics.add("parsed_messages", 1);
             diagnostics.add("rejected", result.errors.size());
             diagnostics.add("empty_ports", result.emptyPorts);
             diagnostics.add("absent_ports", result.absentPorts);
@@ -109,7 +113,7 @@ public final class HeartbeatParser {
     }
 
     /** 即时判断新旧，不缓存等待乱序数据；相同时间视为重复，更早时间直接丢弃。 */
-    static final class OrderingFunction extends KeyedProcessFunction<Long, ElevatorUpdate, ElevatorUpdate> {
+    public static final class OrderingFunction extends KeyedProcessFunction<Long, ElevatorUpdate, ElevatorUpdate> {
         private static final long serialVersionUID = 1L;
         private final long maxAgeMs;
         private final long monitorIntervalMs;
@@ -125,6 +129,8 @@ public final class HeartbeatParser {
         @Override
         public void open(OpenContext context) {
             diagnostics = HeartbeatDiagnostics.forTask("ordering", getRuntimeContext(), monitorIntervalMs);
+            diagnostics.addSixths("input_messages", 0);
+            diagnostics.addSixths("accepted_messages", 0);
             diagnostics.start();
             // 不设置 TTL，避免电梯长时间离线后丢失已接收的时间上界。
             version = getRuntimeContext().getState(new ValueStateDescriptor<>(
@@ -140,7 +146,9 @@ public final class HeartbeatParser {
         public void processElement(ElevatorUpdate update, Context context, Collector<ElevatorUpdate> out)
                 throws Exception {
             long now = context.timerService().currentProcessingTime();
+            int messageSixths = HeartbeatSplitter.messageSixths(update.sourceElevatorCount);
             diagnostics.add("input", 1);
+            diagnostics.addSixths("input_messages", messageSixths);
             diagnostics.sampleMs("since_read", now - update.receivedAtMs);
             long started = diagnostics.begin("order");
             // keyBy 的网络传输或背压可能使数据过期，因此在更新状态前再次检查时效。
@@ -167,6 +175,7 @@ public final class HeartbeatParser {
             version.update(new CreatedVersion(update.createdTimeMs, nextSequence));
             accepted.inc();
             diagnostics.add("accepted", 1);
+            diagnostics.addSixths("accepted_messages", messageSixths);
             diagnostics.end("order", started);
             started = diagnostics.begin("emit");
             try { out.collect(update); }

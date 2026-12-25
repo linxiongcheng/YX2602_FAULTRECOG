@@ -1,4 +1,6 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
+
+import com.hitachi.yx2602.heartbeat.*;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -104,6 +106,46 @@ class HeartbeatDiagnosticsTest {
             assertTrue(done.contains("committed_total=3"), done);
             assertTrue(done.contains("queued=0"), done);
         } finally { release.countDown(); }
+    }
+
+    @Test void countsKafkaMessagesAcrossMultiElevatorUpdatesWithoutMultiplyingByElevatorCount() throws Exception {
+        // 1 Kafka message with 3 valid elevators -> each ElevatorUpdate carries sourceElevatorCount = 3 (2/6 message).
+        HeartbeatSplitter splitter = new HeartbeatSplitter();
+        long createdMs = java.time.Instant.parse("2026-11-13T02:00:00Z").toEpochMilli();
+        String json = "{\"CreatedDate\":\"2026/11/13 10:00:00\",\"Code\":\"000123\",\"UpdatedDate\":\"2026/11/13 10:00:00\","
+                + "\"EId1\":101,\"Floor1\":1,\"EId2\":102,\"Floor2\":2,\"EId3\":103,\"Floor3\":3}";
+        RawHeartbeat raw = new RawHeartbeat(json.getBytes(java.nio.charset.StandardCharsets.UTF_8), null, "heartbeat3", 0, 1L, createdMs);
+        HeartbeatMessage message = new HeartbeatMessage(json, raw, createdMs, createdMs);
+        HeartbeatSplitter.Result split = splitter.split(message, createdMs);
+        assertEquals(3, split.valid.size());
+        for (ElevatorUpdate update : split.valid) assertEquals(3, update.sourceElevatorCount);
+
+        Properties properties = ReaderConfigTest.properties();
+        properties.setProperty("ignite.batch.size", "10");
+        IgniteConfig config = ReaderConfig.from(properties, key -> null).ignite;
+        AtomicLong clock = new AtomicLong();
+        AsyncHeartbeatWriter.Store store = new AsyncHeartbeatWriter.Store() {
+            public int write(List<IgniteHeartbeatStore.Row> rows) { return rows.size(); }
+            public void close() { }
+        };
+        try (HeartbeatDiagnostics monitor0 = new HeartbeatDiagnostics("ignite_sink", "subtask=0/2 attempt=0", 1000, clock::get, ignored -> { });
+             HeartbeatDiagnostics monitor1 = new HeartbeatDiagnostics("ignite_sink", "subtask=1/2 attempt=0", 1000, clock::get, ignored -> { });
+             AsyncHeartbeatWriter writer0 = new AsyncHeartbeatWriter(config, store, monitor0);
+             AsyncHeartbeatWriter writer1 = new AsyncHeartbeatWriter(config, store, monitor1)) {
+            // Route 1 elevator to subtask 0 and 2 elevators to subtask 1, simulating keyBy(elevatorId) split.
+            writer0.submit(split.valid.get(0));
+            writer1.submit(split.valid.get(1));
+            writer1.submit(split.valid.get(2));
+            writer0.flush();
+            writer1.flush();
+            clock.set(TimeUnit.SECONDS.toNanos(1));
+            String snap0 = monitor0.snapshot();
+            String snap1 = monitor1.snapshot();
+            assertTrue(snap0.contains("committed=1 "), snap0);
+            assertTrue(snap0.contains("committed_messages=0.333333 "), snap0);
+            assertTrue(snap1.contains("committed=2 "), snap1);
+            assertTrue(snap1.contains("committed_messages=0.666667 "), snap1);
+        }
     }
 
     @Test void disabledMonitorAndBrokenLogConsumerDoNotFailBusinessThread() {

@@ -89,7 +89,17 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh import \
   /home/xiong/projects/YX2602_FAULTRECOG/data-other.txt
 ```
 
-脚本以YARN Application提交com.hitachi.yx2602.heartbeat.HeartbeatFileTestJob，一起分发配置、数据和索引，应用名为yx2602-heartbeat-file-test。**每次成功通过文件检查后都会清空HB_STATE_TEST已有行**；不会删除或清空HB_STATE，不加载生产Savepoint，也不调用生产KafkaSource。
+也可以将采样、一次性导入与后台启动时间推进全流程合并执行（自动停止旧的 `advance-time` 进程、先采到同目录临时文件成功后原子替换目标文件、提交 Flink 导入并等待 YARN 应用 `FINISHED/SUCCEEDED`，最后后台启动 `advance-time` 写日志到 `logs/heartbeat-test-time.log` 并输出 PID）：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh run-all \
+  --topics heartbeat3 \
+  --output /home/xiong/projects/YX2602_FAULTRECOG/data-raw.txt
+```
+
+只需合并采样与导入（不自动启动时间推进）时，可执行 `sample-and-import`；停止后台时间推进可执行 `bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh stop-advance-time`。
+
+脚本以YARN Application提交com.hitachi.yx2602.heartbeat.tools.manual.HeartbeatFileTestJob，一起分发配置、数据和索引，应用名为yx2602-heartbeat-file-test。**每次成功通过文件检查后都会清空HB_STATE_TEST已有行**；不会删除或清空HB_STATE，不加载生产Savepoint，也不调用生产KafkaSource。
 
 入口先核对原文与索引能否配对、每个选中端口能否解析，以及是否满足1000台、每台10条、同梯时间严格递增，再对两份文件分别计算SHA256。文件不完整或选中端口校验不通过时，不开始清理测试表。已有测试表结构不属于本测试程序时会拒绝操作；不自动DROP表。
 
@@ -141,7 +151,7 @@ nohup bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-test.sh advance-
 
 ```bash
 tail -F /home/xiong/projects/YX2602_FAULTRECOG/logs/heartbeat-test-time.log
-ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatTestTool advance-time'
+ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.tools.manual.HeartbeatTestTool advance-time'
 ```
 
 用 `kill 实际测试更新时间进程PID` 停止，正常关闭时释放测试锁。前台运行按Ctrl+C。不要为停止此工具重启Ignite或停止生产Flink作业。

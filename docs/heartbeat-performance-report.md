@@ -4,7 +4,7 @@
 
 ## 内网准备
 
-同步新增源码 `src/main/java/com/hitachi/yx2602/heartbeat/HeartbeatPerformanceReport.java` 和脚本 `bin/report-heartbeat-performance.sh`，用Java 11在内网构建项目。若日志采集器正在使用本目录的JAR，先停止并记下其应用ID和REST地址，编译完成后重启采集器；Flink运行的是已上传到YARN的JAR副本，无需停止业务作业。
+同步源码 `src/main/java/com/hitachi/yx2602/heartbeat/monitor/HeartbeatPerformanceReport.java` 和脚本 `bin/report-heartbeat-performance.sh`，用Java 11在内网构建项目。若日志采集器正在使用本目录的JAR，先停止并记下其应用ID和REST地址，编译完成后重启采集器；Flink运行的是已上传到YARN的JAR副本，无需停止业务作业。
 
 ```bash
 source /opt/flink-1.20.5/conf/cdh-env.sh
@@ -25,9 +25,9 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/report-heartbeat-performance.sh 
 默认统计最近60分钟。`--simple`直接在终端打印消费、解析、Ignite写入的平均值和最高值，同时覆盖原报告文件。以下数值只是格式示例：
 
 ```text
-消费平均：10000.000 条原始消息/秒（已采集 36000000 条，覆盖 3600.000 秒，子任务 5/5）；最高：12000.000 条原始消息/秒（约30.000秒采样窗口）
-解析平均：12000.000 条单梯消息/秒（已采集 43200000 条，覆盖 3600.000 秒，子任务 5/5）；最高：15000.000 条单梯消息/秒（约30.000秒采样窗口）
-Ignite写入平均：8000.000 条单梯更新/秒（已采集 28800000 条，覆盖 3600.000 秒，子任务 5/5）；最高：10000.000 条单梯更新/秒（约30.000秒采样窗口）
+消费平均：10000.000 条Kafka消息/秒（已采集 36000000 条，覆盖 3600.000 秒，子任务 5/5）；最高：12000.000 条Kafka消息/秒（约30.000秒采样窗口）
+解析平均：9800.000 条Kafka消息/秒（已采集 35280000 条，覆盖 3600.000 秒，子任务 5/5）；最高：11800.000 条Kafka消息/秒（约30.000秒采样窗口）
+Ignite写入平均：8000.000 条Kafka消息/秒（已采集 28800000 条，覆盖 3600.000 秒，子任务 5/5）；最高：10000.000 条Kafka消息/秒（约30.000秒采样窗口）
 ```
 
 完整覆盖60分钟时，平均每秒条数为该阶段全部Topic及子任务的总条数÷3600秒，不再除以并行度。日志只覆盖部分时间时按实际样本时间跨度计算，并提示不足60分钟；子任务不齐时提示不能代表全作业。无近期日志会标记缺失/陈旧，不用旧数据或0冒充当前指标。
@@ -36,7 +36,7 @@ Ignite写入平均：8000.000 条单梯更新/秒（已采集 28800000 条，覆
 
 “已采集条数”仅表示日志样本中记录的总量。样本不足60分钟时，该条数、均值和最高值均不能称为完整一小时指标。未采集区间不能按0计算，也不能用平均值外推为已发生的小时总量；完整小时统计还需检查日志时间与子任务覆盖是否齐全。
 
-消费取validation.input，解析取split.parsed，写入取ignite_sink.committed；数据库skipped不计入有效写入。消费单位是原始消息，解析与写入单位是单梯消息/更新，拆分与过滤会使三个数字不同。
+消费取 `validation.input`，解析取 `split.parsed_messages`，写入取 `ignite_sink.committed_messages`；三项统一按 **Kafka 消息条数**统计（一条含 1～3 台电梯的 Kafka 消息只按 1 条计；因 `keyBy(EID)` 拆到不同子任务写入时，每台有效电梯按 `1/该消息有效电梯数` 精确折算，全部子任务合计即为写入的 Kafka 消息条数）。数据库 `skipped` 不计入有效写入。过期、重复、解析异常或数据库跳过会使三个数字不同。读取升级前的旧日志（不含 `parsed_messages`/`committed_messages`）时，自动回退按单梯条数展示并标注“旧日志”。
 
 持续刷新简洁输出：
 
@@ -81,10 +81,19 @@ nohup bash /home/xiong/projects/YX2602_FAULTRECOG/bin/report-heartbeat-performan
 查看持续统计进程：
 
 ```bash
-ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatPerformanceReport'
+ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.monitor.HeartbeatPerformanceReport'
 ```
 
 统计进程与HeartbeatLogCollector是两个独立进程：前者汇总指标，后者从Flink下载监控事件。不要为重启统计进程停止Flink。建议同一输出路径只运行一个统计进程；脚本不管理PID和自动去重启动。
+
+## 按作业名一键统计近24小时
+
+当监控日志跨天或超过 30 MiB 封存为多个分段时，可使用 `bin/report-heartbeat-24h.sh` 自动按 YARN 作业名（默认 `yx2602-heartbeat3`）汇总昨天和今天的全部段文件并默认分配 `-Xmx1g` 堆内存：
+
+```bash
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/report-heartbeat-24h.sh --simple
+bash /home/xiong/projects/YX2602_FAULTRECOG/bin/report-heartbeat-24h.sh --job-name yx2602-heartbeat3
+```
 
 ## 历史回看和归档文件
 
@@ -110,11 +119,11 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/report-heartbeat-performance.sh 
 
 | 部分 | 指标 |
 | --- | --- |
-| Kafka读取/校验 | 原始消息读取/秒、校验通过/秒、拒绝数、Kafka时间戳及CreatedDate年龄、最后观察到的分区offset |
-| 解析 | 原始输入/秒、解析得到单梯/秒、计算耗时、端口拒绝数、10分钟过期数及比例 |
-| 新旧判断 | 单梯输入/接受速率、重复和旧版本数、计算耗时及向Sink输出等待 |
-| Ignite写入 | 有效更新/秒、数据库跳过数、批次大小与耗时、逐梯读取/putAll/commit耗时及占批次累计耗时比例 |
-| 子任务比较 | 每路吞吐、最新队列/容量、平均队列、满队列采样次数、写调用占采样时间、最后摘要时间及writer_failed |
+| Kafka读取/校验 | Kafka消息读取/秒、校验通过/秒、拒绝数、Kafka时间戳及CreatedDate年龄、最后观察到的分区offset |
+| 解析 | Kafka消息输入/秒、有效解析Kafka消息/秒（附单梯速率参考）、计算耗时、端口拒绝数、10分钟过期数及比例 |
+| 新旧判断 | Kafka消息输入/接受速率（按有效电梯占比折算）、重复和旧版本数、计算耗时及向Sink输出等待 |
+| Ignite写入 | 有效写入Kafka消息/秒（附单梯更新速率参考）、数据库跳过数、批次大小与耗时、逐梯读取/putAll/commit耗时及占批次累计耗时比例 |
+| 子任务比较 | 每路Kafka消息写入吞吐、最新队列/容量、平均队列、满队列采样次数、写调用占采样时间、最后摘要时间及writer_failed |
 | 检查点 | 完成/中止通知涉及的ID数、可配对的Sink刷写等待均值和最大值 |
 
 吞吐分母为该阶段最早样本窗口开始到最后样本结束的实际时间跨度。分子为全部已覆盖子任务计数之和，不再除以并行度；Source只有3个Kafka分区时，其余Source子任务空闲正常，不影响按5路统计Sink。样本断档/子任务缺失会低估全作业吞吐，工具会报告子任务覆盖；各路Sink最后摘要时间可检查单路是否停止更新。

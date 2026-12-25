@@ -11,7 +11,7 @@
 1. 在提交节点查看当前采集器进程，核对命令行中的应用ID：
 
    ```bash
-   ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.HeartbeatLogCollector'
+   ps -eo pid,args | grep '[c]om.hitachi.yx2602.heartbeat.monitor.HeartbeatLogCollector'
    ```
 
 2. 若该应用的旧采集器仍在运行，使用 `kill 实际采集器PID` 停止它。PID必须来自上一步、属于HeartbeatLogCollector，不能使用YARN/Flink容器PID。若已自行退出则跳过。等待该进程退出后再替换文件。

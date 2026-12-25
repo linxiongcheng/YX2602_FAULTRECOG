@@ -1,5 +1,6 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -8,6 +9,9 @@ public class ElevatorUpdate {
     private static final ObjectMapper JSON = new ObjectMapper();
     public long elevatorId;
     public int port;
+    /** 来源 Kafka 原始消息中解析出的有效电梯数（1～3），用于按 Kafka 消息条数折算下游吞吐。 */
+    @JsonIgnore
+    public int sourceElevatorCount;
     /** 唯一业务时间，来自 CreatedDate；SendTime 仅作为附加信息保存。 */
     public long createdTimeMs;
     public Long sendTimeMs;

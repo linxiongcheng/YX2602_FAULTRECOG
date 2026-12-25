@@ -1,5 +1,7 @@
 package com.hitachi.yx2602.heartbeat;
 
+import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
+
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Serializable;
@@ -101,7 +103,7 @@ public final class ReaderConfig implements Serializable {
         return from(properties, System::getenv);
     }
 
-    static List<String> parseInputTopics(String value) {
+    public static List<String> parseInputTopics(String value) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("输入Topic列表不能为空");
         List<String> inputs = new ArrayList<>();
         for (String name : value.split(",", -1)) {
@@ -112,7 +114,7 @@ public final class ReaderConfig implements Serializable {
         return Collections.unmodifiableList(inputs);
     }
 
-    static ReaderConfig from(Properties properties, Function<String, String> environment) {
+    public static ReaderConfig from(Properties properties, Function<String, String> environment) {
         Properties expanded = new Properties();
         for (String key : properties.stringPropertyNames()) {
             Matcher matcher = ENV.matcher(properties.getProperty(key));
@@ -153,7 +155,7 @@ public final class ReaderConfig implements Serializable {
         return p;
     }
 
-    Properties connectionProperties() {
+    public Properties connectionProperties() {
         Properties copy = new Properties();
         copy.putAll(connectionProperties);
         return copy;

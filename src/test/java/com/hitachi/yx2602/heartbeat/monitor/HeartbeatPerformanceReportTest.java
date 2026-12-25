@@ -1,4 +1,4 @@
-package com.hitachi.yx2602.heartbeat;
+package com.hitachi.yx2602.heartbeat.monitor;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,8 +37,8 @@ class HeartbeatPerformanceReportTest {
                 + perf(iso, "job", "ignite_sink", "1/2", 0,
                 "batch_records=350 committed=350 batches=20 latest_read_samples=9 latest_read_total_ms=18 latest_read_avg_ms=2 latest_read_max_ms=2 queued=0 queue_capacity=100 writer_failed=0");
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text)), 15, false, NOW);
-        assertTrue(report.contains("|Kafka读取/校验|原始消息|30.000|29.333|2|2/2|30.000|"), report);
-        assertTrue(report.contains("|Ignite写入|单梯更新，非物理行数|20.000|20.000|2|2/2|30.000|"), report);
+        assertTrue(report.contains("|Kafka读取/校验|Kafka消息|30.000|29.333|2|2/2|30.000|"), report);
+        assertTrue(report.contains("|Ignite写入|单梯更新（旧日志）|20.000|20.000|2|2/2|30.000|"), report);
         assertTrue(report.contains("|每次读取最新状态（含锁/网络）|2.800|10.000|"), report);
         assertTrue(report.contains("|解析入口过期|90|原始消息；占解析输入 10.000%|"), report);
         assertTrue(report.contains("|端口解析拒绝|3|"));
@@ -53,7 +53,7 @@ class HeartbeatPerformanceReportTest {
         String partial = perf("2026-11-13T10:01:00+08:00[Asia/Shanghai]", "job", "ignite_sink", "0/1", 0, "committed=9999").stripTrailing();
         Path path = log(iso + normal + partial);
         String report = HeartbeatPerformanceReport.analyze(Arrays.asList(path, path), 15, true, NOW);
-        assertTrue(report.contains("|Ignite写入|单梯更新，非物理行数|10.000|10.000|1|1/1|30.000|"), report);
+        assertTrue(report.contains("|Ignite写入|单梯更新（旧日志）|10.000|10.000|1|1/1|30.000|"), report);
         assertFalse(report.contains("9999"));
     }
 
@@ -64,7 +64,7 @@ class HeartbeatPerformanceReportTest {
         assertTrue(current.contains("日志已超过2分钟未更新"));
         String historical = HeartbeatPerformanceReport.analyze(Collections.singletonList(path), 15, true, NOW);
         assertTrue(historical.contains("历史回看"));
-        assertTrue(historical.contains("|Ignite写入|单梯更新，非物理行数|0.000|10.000|1|1/1|30.000|"));
+        assertTrue(historical.contains("|Ignite写入|单梯更新（旧日志）|0.000|10.000|1|1/1|30.000|"));
     }
 
     @Test void isolatesNewestJobAndLatestAttemptWithoutSilentlyFillingMissingTasks() throws Exception {
@@ -74,7 +74,7 @@ class HeartbeatPerformanceReportTest {
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text)), 15, false, NOW);
         assertTrue(report.contains("Job：`new`"));
         assertTrue(report.contains("已排除1条较旧attempt记录"));
-        assertTrue(report.contains("|Ignite写入|单梯更新，非物理行数|0.000|10.000|1|1/3|30.000|"));
+        assertTrue(report.contains("|Ignite写入|单梯更新（旧日志）|0.000|10.000|1|1/3|30.000|"));
         assertTrue(report.contains("覆盖不足：ignite_sink 仅有 1/3"));
     }
 
@@ -94,7 +94,7 @@ class HeartbeatPerformanceReportTest {
         String text = perf("2026-11-13T09:59:30+08:00[Asia/Shanghai]", "job", "ignite_sink", "0/1", 0, "committed=300")
                 + perf("2026-11-13T10:00:30+08:00[Asia/Shanghai]", "job", "ignite_sink", "0/1", 0, "committed=300");
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text)), 15, false, NOW);
-        assertTrue(report.contains("|Ignite写入|单梯更新，非物理行数|0.000|6.667|2|1/1|90.000|"));
+        assertTrue(report.contains("|Ignite写入|单梯更新（旧日志）|0.000|6.667|2|1/1|90.000|"));
         assertNull(HeartbeatPerformanceReport.Sample.parse(perf("bad", "job", "ignite_sink", "0/1", 0, "committed=1")));
         assertNull(HeartbeatPerformanceReport.Sample.parse(perf("2026-11-13T10:00:30Z", "job", "ignite_sink", "0/1", 0, "committed=NaN")));
         assertThrows(IllegalArgumentException.class, () -> HeartbeatPerformanceReport.Options.parse(new String[]{"--minutes", "0"}));
@@ -141,9 +141,9 @@ class HeartbeatPerformanceReportTest {
             }
         }
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text.toString())), 5, false, NOW, true);
-        assertTrue(report.contains("消费平均：20.000 条原始消息/秒（已采集 6000 条，覆盖 300.000 秒，子任务 2/2）"), report);
-        assertTrue(report.contains("解析平均：30.000 条单梯消息/秒（已采集 9000 条，覆盖 300.000 秒，子任务 2/2）"), report);
-        assertTrue(report.contains("Ignite写入平均：13.333 条单梯更新/秒（已采集 4000 条，覆盖 300.000 秒，子任务 2/2）"), report);
+        assertTrue(report.contains("消费平均：20.000 条Kafka消息/秒（已采集 6000 条，覆盖 300.000 秒，子任务 2/2）"), report);
+        assertTrue(report.contains("解析平均：30.000 条单梯消息（旧日志）/秒（已采集 9000 条，覆盖 300.000 秒，子任务 2/2）"), report);
+        assertTrue(report.contains("Ignite写入平均：13.333 条单梯更新（旧日志）/秒（已采集 4000 条，覆盖 300.000 秒，子任务 2/2）"), report);
         assertFalse(report.contains("## 各路Sink"));
         assertFalse(report.contains("## 计算、等待与延迟"));
     }
@@ -151,8 +151,8 @@ class HeartbeatPerformanceReportTest {
     @Test void simpleModeExplainsShortMissingAndOldSamples() throws Exception {
         Path path = log(perf("2026-11-13T10:00:30+08:00[Asia/Shanghai]", "job", "ignite_sink", "0/3", 0, "committed=300"));
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(path), 5, false, NOW, true);
-        assertTrue(report.contains("消费平均：— 条原始消息/秒（没有样本，不能按0吞吐解读）"));
-        assertTrue(report.contains("Ignite写入平均：10.000 条单梯更新/秒"));
+        assertTrue(report.contains("消费平均：— 条Kafka消息/秒（没有样本，不能按0吞吐解读）"));
+        assertTrue(report.contains("Ignite写入平均：10.000 条单梯更新（旧日志）/秒"));
         assertTrue(report.contains("样本不足5分钟"));
         assertTrue(report.contains("不是完整5分钟指标"));
         assertTrue(report.contains("未采集区间不按0计数，也不外推补齐"));
@@ -174,7 +174,7 @@ class HeartbeatPerformanceReportTest {
         text.append(perf(time, "job", "validation", "0/2", 0, "input=9000"));
         text.append(perf(time, "job", "validation", "1/2", 0, "input=999999").replace("window_ms=30000", "window_ms=1000"));
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text.toString())), 60, false, NOW, true);
-        assertTrue(report.contains("最高：200.000 条原始消息/秒（约30.000秒采样窗口）"), report);
+        assertTrue(report.contains("最高：200.000 条Kafka消息/秒（约30.000秒采样窗口）"), report);
         assertFalse(report.contains("最高：300.000"));
         assertTrue(report.contains("样本不足60分钟"));
     }
@@ -190,8 +190,8 @@ class HeartbeatPerformanceReportTest {
             }
         }
         String report = HeartbeatPerformanceReport.analyze(Collections.singletonList(log(text.toString())), 60, false, NOW.plusSeconds(60), true);
-        assertTrue(report.contains("最高：400.000 条原始消息/秒"), report);
-        assertTrue(report.contains("最高：0.000 条单梯更新/秒"), report);
+        assertTrue(report.contains("最高：400.000 条Kafka消息/秒"), report);
+        assertTrue(report.contains("最高：0.000 条单梯更新（旧日志）/秒"), report);
     }
 
     @Test void peakHandlesStaggeredParallelTimersBeyondHalfWindow() throws Exception {
@@ -209,8 +209,35 @@ class HeartbeatPerformanceReportTest {
         }
         String report = HeartbeatPerformanceReport.analyze(
                 Collections.singletonList(log(text.toString())), 60, false, NOW.plusSeconds(240), true);
-        assertTrue(report.contains("最高：1200.000 条原始消息/秒（约30.000秒采样窗口）"), report);
+        assertTrue(report.contains("最高：1200.000 条Kafka消息/秒（约30.000秒采样窗口）"), report);
         assertFalse(report.contains("缺少完整的并行采样窗口"));
+    }
+
+    @Test void reportsKafkaMessageThroughputForParseAndIgniteWriteInsteadOfElevatorCount() throws Exception {
+        String iso = "2026-11-13T10:00:30+08:00[Asia/Shanghai]";
+        // 300 Kafka messages total (each containing 3 elevators -> 900 single-elevator updates):
+        // Subtask 0/2 and 1/2 each parse 150 Kafka messages (450 elevators).
+        // After keyBy, 300 Kafka messages (900 elevators) are split unevenly across 2 sink subtasks (e.g., 100.333333 + 199.666667 = 300).
+        String text = perf(iso, "job", "validation", "0/2", 0, "input=150 accepted=150")
+                + perf(iso, "job", "validation", "1/2", 0, "input=150 accepted=150")
+                + perf(iso, "job", "split", "0/2", 0, "input=150 parsed=450 parsed_messages=150")
+                + perf(iso, "job", "split", "1/2", 0, "input=150 parsed=450 parsed_messages=150")
+                + perf(iso, "job", "ordering", "0/2", 0, "input=301 accepted=301 input_messages=100.333333 accepted_messages=100.333333")
+                + perf(iso, "job", "ordering", "1/2", 0, "input=599 accepted=599 input_messages=199.666667 accepted_messages=199.666667")
+                + perf(iso, "job", "ignite_sink", "0/2", 0, "batch_records=301 committed=301 batch_messages=100.333333 committed_messages=100.333333")
+                + perf(iso, "job", "ignite_sink", "1/2", 0, "batch_records=599 committed=599 batch_messages=199.666667 committed_messages=199.666667");
+        Path path = log(text);
+        String simple = HeartbeatPerformanceReport.analyze(Collections.singletonList(path), 60, false, NOW, true);
+        assertTrue(simple.contains("消费平均：10.000 条Kafka消息/秒（已采集 300 条，覆盖 30.000 秒，子任务 2/2）；最高：10.000 条Kafka消息/秒"), simple);
+        assertTrue(simple.contains("解析平均：10.000 条Kafka消息/秒（已采集 300 条，覆盖 30.000 秒，子任务 2/2）；最高：10.000 条Kafka消息/秒"), simple);
+        assertTrue(simple.contains("Ignite写入平均：10.000 条Kafka消息/秒（已采集 300 条，覆盖 30.000 秒，子任务 2/2）；最高：10.000 条Kafka消息/秒"), simple);
+        String full = HeartbeatPerformanceReport.analyze(Collections.singletonList(path), 60, false, NOW, false);
+        assertTrue(full.contains("|Kafka读取/校验|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
+        assertTrue(full.contains("|分梯解析|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
+        assertTrue(full.contains("|新旧判断|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
+        assertTrue(full.contains("|Ignite写入|Kafka消息|10.000|10.000|2|2/2|30.000|"), full);
+        assertTrue(full.contains("附（按单梯条数参考）：分梯解析输出 30.000 条单梯/秒，Ignite有效写入 30.000 条单梯更新/秒。"), full);
+        assertTrue(full.contains("有效写入(Kafka消息/秒)"), full);
     }
 
     @Test void peakStillReturnsMissingWhenStaggeredSubtaskIsAbsent() throws Exception {
