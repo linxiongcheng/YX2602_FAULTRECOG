@@ -26,8 +26,8 @@ Usage:
   2) 真实数据拷贝模式：无组只读拷贝源 Topic 最近 N 条真实消息（默认 1000 万条：heartbeat3 -> heartbeat3_test）：
      bash bin/heartbeat-perf-test.sh copy [--from heartbeat3] [--to heartbeat3_test] [--count 10000000] [--config FILE]
 
-  3) 启动 Flink 压测作业（从 earliest 读到当前末尾自动结束，写入 PUBLIC.HB_STATE_PERF_TEST，自动采集监控日志）：
-     bash bin/heartbeat-perf-test.sh run [--config FILE] [--job-name yx2602-heartbeat3-perf-test] [--topics LIST] [--unbounded] [--keep-table]
+  3) 启动 Flink 压测作业（默认从 earliest 常驻消费不停止、每 5 秒自动提交位点，写入 PUBLIC.HB_STATE_PERF_TEST，自动采集监控日志）：
+     bash bin/heartbeat-perf-test.sh run [--config FILE] [--job-name yx2602-heartbeat3-perf-test] [--topics LIST] [--bounded] [--keep-table]
 
   4) 查看压测性能报告（按 Kafka 消息条数统计消费/解析/Ignite写入）：
      bash bin/heartbeat-perf-test.sh report [--job-name yx2602-heartbeat3-perf-test] [--app-id APP_ID] [--minutes 1440] [--simple]
@@ -77,7 +77,7 @@ case "$command" in
           extra_args+=(--topics "$2")
           shift 2
           ;;
-        --unbounded|--keep-table)
+        --bounded|--unbounded|--keep-table)
           extra_args+=("$1")
           shift
           ;;

@@ -2,7 +2,7 @@
 
 本套压测工具完全独立于生产作业：
 - **输入 Topic**：`heartbeat3_test`（代码硬性禁止向 `heartbeat1/heartbeat2/heartbeat3` 灌数或执行压测作业）
-- **消费组与检查点**：独立消费组 `heartbeat3-perf-test`，**关闭 Flink Checkpoint**（不写 HDFS、无周期性刷写屏障，直接测解析与写库吞吐）
+- **消费组与检查点**：独立消费组 `heartbeat3-perf-test`（**开启 Kafka 每 5 秒自动提交**，可在 Kafka 实时查看消费组与 LAG），**关闭 Flink Checkpoint**（不写 HDFS、无周期性刷写屏障，直接测解析与写库吞吐）
 - **异常 Topic**：沿用 `errors-heartbeat3`（造数工具产出 100% 合法完整 41 字段心跳，正常压测 0 异常）
 - **Ignite 目标表**：固定隔离表 **`PUBLIC.HB_STATE_PERF_TEST`**（独立缓存、二进制类型与索引），每次压测启动前自动建表并清空，绝不触碰生产表 `PUBLIC.HB_STATE` 或 `PUBLIC.HB_STATE_TEST`
 - **统计口径**：消费、解析、Ignite 写入均统一按 **Kafka 消息条数/秒** 统计
@@ -60,15 +60,15 @@ bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-perf-test.sh generate 
 
 造数工具按电梯组固定路由到同一分区并按时间严格递增发送，保证 Flink 读取后 0 乱序、0 重复、0 过期，100% 真实压测解析与写库。
 
-## 3. 启动 Flink 压测作业（有界跑完自动停止）
+## 3. 启动 Flink 压测作业（常驻不停止 + 自动提交位点）
 
 ```bash
 bash /home/xiong/projects/YX2602_FAULTRECOG/bin/heartbeat-perf-test.sh run
 ```
 
-- 默认从 `heartbeat3_test` 的 `earliest` 读到提交时刻的 `latest` 后自动刷出 Ignite 并正常 `FINISHED`。
+- 默认从 `heartbeat3_test` 的 `earliest` 开始**无界常驻消费（不会自动停止）**，同时每 5 秒向 Kafka 自动提交消费进度（可在 Kafka 用 `kafka-consumer-groups --describe --group heartbeat3-perf-test` 实时查看 LAG 下降）。
 - 启动时自动拉起日志采集器，持续收集所有 TaskManager 的性能摘要到 `logs/heartbeat-monitor-<ApplicationID>.log`。
-- 如需边灌数边持续压测，追加 `--unbounded`；如需保留压测表已有数据不清空，追加 `--keep-table`。
+- 如需读完当前末尾自动停止，追加 `--bounded`；如需保留压测表已有数据不清空，追加 `--keep-table`。
 
 ## 4. 查看按 Kafka 消息条数统计的性能报告
 

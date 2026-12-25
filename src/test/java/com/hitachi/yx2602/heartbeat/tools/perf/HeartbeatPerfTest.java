@@ -98,10 +98,13 @@ class HeartbeatPerfTest {
         assertThrows(IllegalArgumentException.class,
                 () -> HeartbeatPerfDataGenerator.Options.parse(new String[]{"--ports", "4"}));
 
+        HeartbeatPerfTestJob.Options defaultJob = HeartbeatPerfTestJob.Options.parse(
+                new String[]{"--config", "config/perf-test.properties"});
+        assertFalse(defaultJob.bounded);
         HeartbeatPerfTestJob.Options job = HeartbeatPerfTestJob.Options.parse(
-                new String[]{"--config", "config/perf-test.properties", "--job-name", "perf1", "--unbounded", "--keep-table"});
+                new String[]{"--config", "config/perf-test.properties", "--job-name", "perf1", "--bounded", "--keep-table"});
         assertEquals("perf1", job.jobName);
-        assertTrue(job.unbounded);
+        assertTrue(job.bounded);
         assertTrue(job.keepTable);
         assertThrows(IllegalArgumentException.class, () -> HeartbeatPerfTestJob.Options.parse(new String[]{}));
     }
@@ -174,6 +177,11 @@ class HeartbeatPerfTest {
         HeartbeatPerfTestJob.configureEnvironment(env, config);
         assertFalse(env.getCheckpointConfig().isCheckpointingEnabled());
         assertEquals(config.parallelism, env.getParallelism());
+        Properties perfConsumer = HeartbeatPerfTestJob.perfConsumerProperties(config);
+        assertEquals("false", perfConsumer.getProperty("commit.offsets.on.checkpoint"));
+        assertEquals("true", perfConsumer.getProperty("enable.auto.commit"));
+        assertEquals("5000", perfConsumer.getProperty("auto.commit.interval.ms"));
+        assertEquals("false", config.consumerProperties().getProperty("enable.auto.commit"));
     }
 
     @Test void perfStoreWritesIsolatedTableAndCountsKafkaMessagesAccuratelyWithoutTouchingProduction(@TempDir Path workDir) throws Exception {

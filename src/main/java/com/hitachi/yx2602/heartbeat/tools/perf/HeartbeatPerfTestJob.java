@@ -5,6 +5,7 @@ import com.hitachi.yx2602.heartbeat.monitor.HeartbeatDiagnostics;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.restartstrategy.RestartStrategies;
+import org.apache.flink.api.common.time.Time;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.KafkaSourceBuilder;
@@ -16,11 +17,12 @@ import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Locale;
+import java.util.Properties;
 
 /**
  * 性能压测专用 Flink 作业：
- * 1) 从测试 Topic 的 earliest 开始消费（默认有界读到提交时的最新末尾后自动结束）；
- * 2) 关闭 10 分钟过期过滤，使预先堆满的历史压测消息全部进入真实解析与写库；
+ * 1) 默认从测试 Topic 的 earliest 开始常驻无界消费（不自动停止），并开启 Kafka 自动提交（每 5 秒上报位点，方便查看消费组与 LAG）；
+ * 2) 关闭 Flink Checkpoint 与 10 分钟过期过滤，使预先堆满的历史压测消息全部进入真实解析与写库；
  * 3) 固定写入隔离表 PUBLIC.HB_STATE_PERF_TEST，绝不触碰生产表 HB_STATE 或 HB_STATE_TEST；
  * 4) 复用生产同一套校验、分梯解析、新旧判断、异步批量写入与 Kafka 条数统计埋点。
  */
@@ -35,10 +37,10 @@ public final class HeartbeatPerfTestJob {
         }
         String jobName = options.jobName == null ? config.jobName : options.jobName;
         System.out.println("压测输入Topic: " + String.join(",", config.inputTopics)
-                + " | 消费组: " + config.groupId
+                + " | 消费组: " + config.groupId + " (自动提交=true, 5s)"
                 + " | 异常Topic: " + config.errorTopic
                 + " | 目标表: PUBLIC." + HeartbeatPerfIgniteStore.TABLE
-                + " | 模式: " + (options.unbounded ? "无界持续" : "有界一次性(earliest->latest)"));
+                + " | 模式: " + (options.bounded ? "有界一次性(earliest->latest)" : "无界常驻(earliest起持续消费，不停止)"));
 
         HeartbeatPerfIgniteStore.prepareAndClear(config.ignite, !options.keepTable);
         System.out.println(options.keepTable
@@ -47,7 +49,7 @@ public final class HeartbeatPerfTestJob {
 
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         configureEnvironment(env, config);
-        buildGraph(env, config, options.unbounded);
+        buildGraph(env, config, options.bounded);
 
         long started = System.nanoTime();
         env.execute(jobName);
@@ -61,18 +63,29 @@ public final class HeartbeatPerfTestJob {
     static void configureEnvironment(StreamExecutionEnvironment env, ReaderConfig config) {
         env.setParallelism(config.parallelism);
         // 压测作业不开启 Checkpoint，避免周期性刷写屏障与 HDFS 快照开销影响极限吞吐。
-        env.setRestartStrategy(RestartStrategies.noRestart());
+        env.setRestartStrategy(RestartStrategies.fixedDelayRestart(
+                config.restartAttempts, Time.milliseconds(config.restartDelayMs)));
     }
 
-    static void buildGraph(StreamExecutionEnvironment env, ReaderConfig config, boolean unbounded) {
+    static Properties perfConsumerProperties(ReaderConfig config) {
+        Properties props = config.consumerProperties();
+        // 关闭 Checkpoint 时必须把 commit.offsets.on.checkpoint 置为 false，
+        // 否则 Flink KafkaSource 会强制将 enable.auto.commit 覆盖为 false。
+        props.setProperty("commit.offsets.on.checkpoint", "false");
+        props.setProperty("enable.auto.commit", "true");
+        props.setProperty("auto.commit.interval.ms", "5000");
+        return props;
+    }
+
+    static void buildGraph(StreamExecutionEnvironment env, ReaderConfig config, boolean bounded) {
         KafkaSourceBuilder<RawHeartbeat> builder = KafkaSource.<RawHeartbeat>builder()
                 .setBootstrapServers(config.bootstrapServers)
                 .setTopics(config.inputTopics)
                 .setGroupId(config.groupId)
-                .setProperties(config.consumerProperties())
+                .setProperties(perfConsumerProperties(config))
                 .setStartingOffsets(OffsetsInitializer.earliest())
                 .setDeserializer(new HeartbeatReader.Deserializer());
-        if (!unbounded) {
+        if (bounded) {
             builder.setBounded(OffsetsInitializer.latest());
         }
         SingleOutputStreamOperator<HeartbeatMessage> validated = env
@@ -127,7 +140,7 @@ public final class HeartbeatPerfTestJob {
     static final class Options {
         Path config;
         String jobName, topics;
-        boolean unbounded, keepTable;
+        boolean bounded, keepTable;
 
         static Options parse(String[] args) {
             Options o = new Options();
@@ -145,11 +158,12 @@ public final class HeartbeatPerfTestJob {
                         if (i + 1 >= args.length || args[i + 1].startsWith("--")) throw new IllegalArgumentException("缺少--topics值");
                         o.topics = String.join(",", ReaderConfig.parseInputTopics(args[++i]));
                         break;
-                    case "--unbounded": o.unbounded = true; break;
+                    case "--bounded": o.bounded = true; break;
+                    case "--unbounded": o.bounded = false; break;
                     case "--keep-table": o.keepTable = true; break;
                     default:
                         throw new IllegalArgumentException(
-                                "Usage: --config PATH [--job-name NAME] [--topics LIST] [--unbounded] [--keep-table]");
+                                "Usage: --config PATH [--job-name NAME] [--topics LIST] [--bounded] [--keep-table]");
                 }
             }
             if (o.config == null) throw new IllegalArgumentException("必须提供 --config PATH");
